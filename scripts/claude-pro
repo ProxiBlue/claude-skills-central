@@ -1,0 +1,80 @@
+#!/bin/bash
+# claude-pro: Claude Code on Lucas's second account (Pro plan), beside the main one (Ultra).
+#
+# Lucas 2026-12-07: "i have a pro and an ultra account. if I don't use the pro, it will be a waste.
+# can getmessages speak across accounts". Local peer messaging is not tied to an account: sessions
+# find each other through <config dir>/sessions/*.json and talk over unix sockets in
+# $XDG_RUNTIME_DIR/cc-socks. Cloud and Remote Control sessions stay per account.
+#
+# Per the docs (code.claude.com/docs/en/authentication, "Log in with multiple accounts"), each account
+# gets its own CLAUDE_CONFIG_DIR, which holds its .credentials.json and .claude.json. This keeps
+# ~/.claude-pro for the Pro login and symlinks the rest back to ~/.claude, so a Pro session sees the
+# same peers, rules, hooks, plugins and auto-memory:
+#   shared (symlink)  sessions (peer registry), projects (auto-memory + transcripts), settings.json,
+#                     settings.local.json, CLAUDE.md, rules, skills, commands, hooks, plugins,
+#                     dev-mods, agents, output-styles, keybindings.json
+#   own               .credentials.json, .claude.json, history, todos, teams, tasks, caches
+# .claude.json is seeded once from ~/.claude.json with mcpServers + projects only (no account, no
+# caches). mcpServers is re-synced from ~/.claude.json on every launch, so add MCP servers on the
+# main account. claude.ai connectors (Gmail, Xero, Docs...) and Remote Control belong to each account.
+#
+# Session names come from scripts/claude-session-name with CLAUDE_SESSION_NAME_PREFIX=pro
+# (pro-workspace, pro-<project>, pro-home). A Pro session never takes host-ops: neither at launch nor
+# through hooks/host-ops-claim.py.
+#
+# First run: claude-pro, then /login with the Pro account. Installed as ~/.local/bin/claude-pro.
+# Setup is idempotent and never replaces a real file or dir in ~/.claude-pro (it warns instead).
+#
+# Usage:  claude-pro [claude arguments]
+# Test hooks: CLAUDE_PRO_SETUP_ONLY=1 (set up, do not launch), CLAUDE_PRO_DIR, CLAUDE_MAIN_DIR,
+# CLAUDE_MAIN_JSON.
+set -u
+
+PRO="${CLAUDE_PRO_DIR:-$HOME/.claude-pro}"
+MAIN="${CLAUDE_MAIN_DIR:-$HOME/.claude}"
+MAIN_JSON="${CLAUDE_MAIN_JSON:-$HOME/.claude.json}"
+SHARED="sessions projects settings.json settings.local.json CLAUDE.md rules skills commands hooks
+        plugins dev-mods agents output-styles keybindings.json"
+
+setup() {
+    local rc=0 n src dst pj want have
+    umask 077
+    mkdir -p "$PRO" || return 1
+    for n in $SHARED; do
+        src="$MAIN/$n" dst="$PRO/$n"
+        [ -e "$src" ] || [ -L "$src" ] || continue
+        if [ -L "$dst" ]; then
+            [ "$(readlink "$dst")" = "$src" ] || ln -sfn "$src" "$dst"
+        elif [ -e "$dst" ]; then
+            echo "claude-pro: $dst is a real file or dir, not a link to $src; left alone" >&2
+            rc=1
+        else
+            ln -s "$src" "$dst"
+        fi
+    done
+    pj="$PRO/.claude.json"
+    if [ -f "$MAIN_JSON" ] && command -v jq >/dev/null; then
+        if [ ! -e "$pj" ]; then
+            jq '{mcpServers: (.mcpServers // {}), projects: (.projects // {})}' "$MAIN_JSON" > "$pj.tmp" \
+                && mv "$pj.tmp" "$pj" || { rm -f "$pj.tmp"; rc=1; }
+        else
+            want="$(jq -S -c '.mcpServers // {}' "$MAIN_JSON")" have="$(jq -S -c '.mcpServers // {}' "$pj")"
+            if [ -n "$want" ] && [ "$want" != "$have" ]; then
+                jq --argjson m "$want" '.mcpServers = $m' "$pj" > "$pj.tmp" \
+                    && mv "$pj.tmp" "$pj" || { rm -f "$pj.tmp"; rc=1; }
+            fi
+        fi
+    fi
+    return $rc
+}
+
+setup; rc=$?
+[ "${CLAUDE_PRO_SETUP_ONLY:-}" = 1 ] && exit $rc
+[ $rc = 0 ] || echo "claude-pro: setup had warnings (above); launching anyway" >&2
+
+export CLAUDE_CONFIG_DIR="$PRO" CLAUDE_SESSION_NAME_PREFIX=pro
+# claude() in host/shell/claude-session-name.bash: session naming + the host-lock warning.
+NAMING="$(dirname "$(readlink -f "$0")")/../host/shell/claude-session-name.bash"
+# shellcheck source=/dev/null
+[ -f "$NAMING" ] && . "$NAMING"
+claude "$@"

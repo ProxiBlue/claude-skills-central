@@ -1,0 +1,196 @@
+#!/usr/bin/env python3
+"""claude-session-name: the display name a new interactive Claude session should get.
+
+Lucas 2026-11-26: "name each session of claude on startup ... html-16 is meaningless ...
+always name the session and -n for duplicates".
+
+Claude Code registers a session under $CLAUDE_CODE_SESSION_NAME when that is set (registry
+nameSource "user"; Claude strips the variable from its children's environment). Without it the
+name is derived from the cwd ("/var/www/html" -> "html-16"). The launchers export what this prints:
+  host:       claude() in ~/.bashrc (host/shell/claude-session-name.bash)
+  containers: .ddev/commands/web/claude (`ddev claude`), via the /var/www/html/.claude/scripts mount
+
+Name:
+  in a DDEV container    the DDEV project: pvcpipesupplies, pvcpipesupplies-t1, lcd-mageos
+  on the host            "host-home" in ~. Anywhere else: "host-ops" when no live session holds it
+                         (Lucas 2026-11-27: "always ensure one host session is host-ops"), else
+                         "host-workspace" in ~/workspace, else "host-<project>" (nearest
+                         .ddev/config.yaml name, else the git top-level, else the directory)
+  already live           <name>-2, <name>-3, ... (first free)
+
+CLAUDE_SESSION_NAME_PREFIX (default "host") swaps the "host" in every host name above, and any
+prefix other than "host" never gets "host-ops". scripts/claude-pro sets "pro" (Lucas 2026-12-07:
+second account, Pro plan), so its sessions show as pro-workspace, pro-<project>, pro-home and the
+always-on host-ops role stays on the main account.
+
+Prints nothing, so the launcher leaves Claude's own behaviour, when the launch names itself
+(-n/--name) or is not an interactive session (-p/--print, -h, -v, a subcommand such as
+`plugin` or `mcp`).
+
+A registry entry counts as live when its process is visible here and running. An entry from a pid
+namespace this process cannot see (a container looking at host sessions) counts as live: Claude
+deletes its entry on exit, so only a crashed session leaves one, and the cost is a needless -2.
+
+Usage:  claude-session-name [the claude arguments]
+Test hooks: CLAUDE_SESSION_NAME_REGISTRY (registry dir), CLAUDE_SESSION_NAME_ALIVE ("all" | "none":
+skip /proc), CLAUDE_SESSION_NAME_CWD, CLAUDE_SESSION_NAME_HOME, CLAUDE_SESSION_NAME_CONTAINER
+("1" | "0": override the /.dockerenv check).
+"""
+import glob
+import json
+import os
+import re
+import subprocess
+import sys
+
+SUBCOMMANDS = {
+    "agents", "attach", "auth", "auto-mode", "doctor", "gateway", "import", "install", "logs",
+    "mcp", "plugin", "plugins", "purge", "respawn", "rm", "setup-token", "stop", "kill",
+    "ultrareview", "update", "upgrade",
+}
+HOST_OPS = "host-ops"
+NO_NAME_FLAGS = {"-p", "--print", "-n", "--name", "-h", "--help", "-v", "--version"}
+# Options whose next argument is a value, so that value is never read as a subcommand.
+VALUE_OPTS = {
+    "--add-dir", "--agent", "--agents", "--append-system-prompt", "--autocompact", "--betas",
+    "--debug-file", "--effort", "--environment", "--fallback-model", "--file", "--input-format",
+    "--json-schema", "--max-budget-usd", "--mcp-config", "--model", "--output-format",
+    "--permission-mode", "--permission-prompts", "--plugin-dir", "--plugin-url",
+    "--remote-control-session-name-prefix", "--session-id", "--setting-sources", "--settings",
+    "--system-prompt", "--system-prompt-snapshot", "--tools", "--allowedTools", "--allowed-tools",
+    "--disallowedTools", "--disallowed-tools",
+}
+
+
+def interactive_unnamed(args):
+    skip = False
+    for a in args:
+        if skip:
+            skip = False
+            continue
+        if a == "--":
+            return True
+        flag = a.split("=", 1)[0]
+        if flag in NO_NAME_FLAGS:
+            return False
+        if a.startswith("-"):
+            skip = a in VALUE_OPTS
+            continue
+        # The first positional: a subcommand, or the opening prompt of an interactive session.
+        return a not in SUBCOMMANDS
+    return True
+
+
+def slug(s):
+    s = re.sub(r"[^a-z0-9-]+", "-", s.lower()).strip("-")
+    return re.sub(r"-{2,}", "-", s)
+
+
+def ddev_name(d):
+    cur = d
+    while cur and cur != "/":
+        cfg = os.path.join(cur, ".ddev", "config.yaml")
+        if os.path.isfile(cfg):
+            try:
+                for line in open(cfg):
+                    m = re.match(r"^name:\s*['\"]?([^'\"\s#]+)", line)
+                    if m:
+                        return m.group(1)
+            except OSError:
+                pass
+            return os.path.basename(cur)
+        cur = os.path.dirname(cur)
+    return None
+
+
+def git_top(d):
+    try:
+        r = subprocess.run(["git", "-C", d, "rev-parse", "--show-toplevel"],
+                           capture_output=True, text=True, timeout=5)
+        return os.path.basename(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip() else None
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def base_name(taken):
+    project = os.environ.get("DDEV_PROJECT") or os.environ.get("DDEV_SITENAME")
+    # /.dockerenv only: a host shell can inherit IS_DDEV_PROJECT/DDEV_PROJECT from `ddev exec-host`.
+    in_container = os.environ.get("CLAUDE_SESSION_NAME_CONTAINER", "1" if os.path.exists("/.dockerenv") else "0") == "1"
+    if project and in_container:
+        return slug(project) or "container"
+    cwd = os.environ.get("CLAUDE_SESSION_NAME_CWD") or os.getcwd()
+    home = os.environ.get("CLAUDE_SESSION_NAME_HOME") or os.path.expanduser("~")
+    prefix = slug(os.environ.get("CLAUDE_SESSION_NAME_PREFIX") or "host") or "host"
+    norm = os.path.realpath(cwd)
+    if norm == os.path.realpath(home):
+        return prefix + "-home"  # outside the lock zone (Lucas 2026-11-27: "not ~")
+    if not in_container and prefix == "host" and HOST_OPS not in taken:
+        return HOST_OPS
+    if norm == os.path.realpath(os.path.join(home, "workspace")):
+        return prefix + "-workspace"
+    part = ddev_name(norm) or git_top(norm) or os.path.basename(norm)
+    return prefix + "-" + (slug(part) or "dir")
+
+
+def visible_procs():
+    """{(pid-namespace inode, pid inside that namespace)} for every process this one can see."""
+    seen, namespaces = set(), set()
+    for p in os.listdir("/proc"):
+        if not p.isdigit():
+            continue
+        try:
+            ns = os.readlink(f"/proc/{p}/ns/pid")
+            nspid = None
+            with open(f"/proc/{p}/status") as f:
+                for line in f:
+                    if line.startswith("NSpid:"):
+                        nspid = line.split()[-1]
+                        break
+        except OSError:
+            continue
+        m = re.search(r"\[(\d+)\]", ns)
+        if m and nspid:
+            seen.add((m.group(1), nspid))
+            namespaces.add(m.group(1))
+    return seen, namespaces
+
+
+def live_names():
+    reg = os.environ.get("CLAUDE_SESSION_NAME_REGISTRY") or os.path.join(
+        os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"), "sessions")
+    mode = os.environ.get("CLAUDE_SESSION_NAME_ALIVE")
+    seen, namespaces = (set(), set()) if mode else visible_procs()
+    names = set()
+    for path in glob.glob(os.path.join(reg, "*.json")):
+        try:
+            rec = json.load(open(path))
+        except (OSError, ValueError):
+            continue
+        name = rec.get("name")
+        if not name:
+            continue
+        if mode == "none":
+            continue
+        if mode != "all":
+            m = re.search(r"\[(\d+)\]\s*$", rec.get("pidDomain") or "")
+            ns, pid = (m.group(1) if m else None), str(rec.get("pid") or "")
+            if ns in namespaces and (ns, pid) not in seen:
+                continue  # its namespace is visible and the process is gone: stale entry
+        names.add(name)
+    return names
+
+
+def main(argv):
+    if not interactive_unnamed(argv):
+        return 0
+    taken = live_names()
+    base = base_name(taken)
+    name, n = base, 2
+    while name in taken:
+        name, n = f"{base}-{n}", n + 1
+    print(name)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

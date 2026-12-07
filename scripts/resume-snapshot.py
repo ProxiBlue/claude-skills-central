@@ -82,7 +82,10 @@ def sessions(projects):
         else:
             root = cwd
             tdir = HOME / '.claude' / 'projects' / cwd.replace('/', '-')
-            where, resume = 'host', f'cd {cwd} && claude --resume {sid}'
+            # pro-* = second account (scripts/claude-pro); resuming it with plain claude would switch account.
+            pro = name.startswith('pro-')
+            where = 'host (pro account)' if pro else 'host'
+            resume = f"cd {cwd} && {'claude-pro' if pro else 'claude'} --resume {sid}"
         t = tdir / f'{sid}.jsonl' if tdir else None
         out.append({'name': name, 'where': where, 'root': root, 'status': d.get('status', ''), 'updated': upd,
                     'prompt': last_prompt(t) if t and t.exists() else '', 'resume': resume})
