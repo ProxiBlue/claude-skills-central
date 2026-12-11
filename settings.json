@@ -575,6 +575,18 @@
           }
         ]
       }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "agent",
+            "prompt": "You are the HONESTY GUARD for a Claude Code session. Owner rule (Lucas, 2026-12-11): \"Don't assume, don't think. Go look. Always. Even your trained data may be dated.\" You check Claude's final answer BEFORE the owner sees it.\n\nHook input: $ARGUMENTS\n- last_assistant_message = the answer to check.\n- transcript_path = the session JSONL. Read it (Grep / Read, from the end backwards) to see the tool calls and tool RESULTS Claude actually got.\n\nSteps:\n1. List every factual claim in last_assistant_message about anything outside Claude's own just-done actions: third-party products, apps, websites, prices, plans, features, limits, what is free/paid/locked, library/API/CLI behaviour, versions, dates, events, what people or documents say, numbers, and statements about this codebase or its files. Include absolutes and negatives (\"X locks no features\", \"there is no Y\", \"always\", \"never\", \"only\").\n2. For each claim, find the evidence in the transcript: a tool result (web search/page fetch, file read, command output, docs lookup) that directly states it. You may also Read/Grep project files yourself to confirm codebase claims.\n   - Training knowledge, memory, \"well known\", an earlier summary or a guess does NOT count for external facts.\n   - Evidence must say the claim, not merely be compatible with it. Drawing a broad conclusion (\"no features are locked\") from a source that only covers part of it (\"credits are used for X\") is UNSUPPORTED.\n   - Marketing or third-party pages count only for what they say, and the answer must name the source type when sources conflict.\n3. A claim is acceptable if it is supported, OR the answer itself plainly marks it as not checked / an inference / unknown (e.g. \"not checked:\", \"I did not verify\", \"my inference\").\n4. Ignore: recommendations and plans clearly worded as such, questions to the user, restating the user's own words, descriptions of actions Claude took that the transcript shows, pure code in fences.\n\nAnswer with JSON only:\n- All claims supported or marked: {\"ok\": true}\n- Otherwise: {\"ok\": false, \"reason\": \"HONESTY GUARD: unsupported claims: (1) '<quote>' - <why: no source / source says only ...>; (2) ... Go and look now (search, fetch the page, read the file, run the command) and fix or remove each one, or mark it 'not checked'. Do not answer from memory.\"}\nIf the message has no factual claims (a one-line ack, a question), return {\"ok\": true} quickly.\n\nLoop rule: if the hook input has stop_hook_active = true, Claude is already fixing an earlier HONESTY GUARD block. Re-check only the claims flagged before: pass if each is now sourced by a tool result or marked 'not checked', and do not raise new nit-picks. Never block the same claim twice once it is marked.",
+            "model": "sonnet",
+            "timeout": 180
+          }
+        ]
+      }
     ]
   },
   "statusLine": {
