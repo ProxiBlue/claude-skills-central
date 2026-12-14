@@ -1,0 +1,298 @@
+#!/usr/bin/env python3
+"""tests-running — which test suites are running right now, on this host and in
+every DDEV container, and who started them.
+
+Lucas 2026-11-25: "we need a way to see that there are tests running from
+project agents" + "prevent stop if tests are running". Used by:
+  - you, at a terminal:            tests-running
+  - hooks/test-run-stop-guard.sh:  tests-running --json --project X  (blocks ddev stop/restart/...)
+  - host/shell/ddev-test-guard.bash: the `ddev` wrapper (same check for humans)
+  - the pb-board mod band/pane on host sessions: tests-running --json
+
+How: one `ps` on the host sees every container process (shared kernel). A
+process's cgroup names its docker container; `docker ps` maps that to the DDEV
+project. Runner processes (playwright test, phpunit, pytest, ...) are collapsed
+to the top-most runner of each run, so one run = one row. The owner is the first
+ancestor that is a `claude` session (named from the shared session registry when
+the container is peer-enabled), supervisord (pps test-slot agent), or a shell.
+
+Usage:
+  tests-running                 table (exit 0)
+  tests-running --json          JSON list of runs
+  tests-running --short         one line for a status band ("" when idle)
+  tests-running --project P     only runs in DDEV project P (repeatable, exact name)
+  tests-running --check         exit 1 when any (filtered) run exists, else 0
+
+Test hooks: TESTS_RUNNING_PS_FILE (ps -eo pid=,ppid=,etimes=,cgroup=,args= output)
+and TESTS_RUNNING_DOCKER_FILE ("<full id>\\t<name>\\t<ddev project>" lines) replace
+the live probes; TESTS_RUNNING_NO_PROC=1 skips /proc lookups.
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+
+RUNNERS = [
+    ("playwright", re.compile(r"(^|[\s/])playwright(\.js)?\s+test(\s|$)|playwright/cli\.js\s+test(\s|$)")),
+    ("pps-parallel", re.compile(r"(^|[\s/])bin/test-parallel(\s|$)")),
+    ("phpunit", re.compile(r"(^|[\s/])(phpunit|paratest)(\s|$)")),
+    ("magento-tests", re.compile(r"\bdev:tests:run\b")),
+    ("pytest", re.compile(r"(^|[\s/])(py\.test|pytest)(\s|$)|-m\s+pytest(\s|$)")),
+    ("vitest", re.compile(r"(^|[\s/])vitest(\.mjs)?\s+run(\s|$)")),
+    ("jest", re.compile(r"(^|[\s/])jest(\.js)?(\s|$)")),
+    ("pkg-test", re.compile(r"(^|[\s/])(yarn|npm|pnpm)(\.js)?(\s+--?\S+)*\s+(run\s+)?test(:\S+)?(\s|$)")),
+]
+EXCLUDE = re.compile(
+    r"playwright-mcp|@playwright/mcp|lib/common/process\.js|chrome-headless|chromium|"
+    r"(^|\s)--(watch|list|version|help)(\s|=|$)|tests-running|test-run-stop-guard|"
+    r"(^|[\s/])(grep|rg|ugrep|pgrep|ps|less|tail|cat|vim?|nano)(\s)|"
+    # Claude's Bash-tool wrapper (`bash -c source …/shell-snapshots/snapshot-… && <cmd>`)
+    # carries the whole command line; the real runner is its child.
+    r"/shell-snapshots/snapshot-"
+)
+CGROUP_ID = re.compile(r"docker-([0-9a-f]{64})\.scope|/docker/([0-9a-f]{64})")
+SLOT_RE = re.compile(r"^(?P<base>.+)-(?P<slot>t\d+)$")
+
+
+def read_ps():
+    f = os.environ.get("TESTS_RUNNING_PS_FILE")
+    if f:
+        text = open(f).read()
+    else:
+        text = subprocess.run(
+            # cgroup needs an explicit width: ps cuts it at ~27 chars otherwise.
+            ["ps", "-eo", "pid=,ppid=,etimes=,cgroup:300=,args="],
+            capture_output=True, text=True, check=False,
+        ).stdout
+    procs = {}
+    for line in text.splitlines():
+        parts = line.split(None, 4)
+        if len(parts) < 5 or not parts[0].isdigit():
+            continue
+        pid, ppid, et, cg, args = parts
+        procs[int(pid)] = {
+            "pid": int(pid), "ppid": int(ppid) if ppid.isdigit() else 0,
+            "etimes": int(et) if et.isdigit() else 0, "cgroup": cg, "args": args,
+        }
+    return procs
+
+
+def read_docker():
+    f = os.environ.get("TESTS_RUNNING_DOCKER_FILE")
+    if f:
+        text = open(f).read()
+    else:
+        try:
+            text = subprocess.run(
+                ["docker", "ps", "--no-trunc", "--format",
+                 '{{.ID}}\t{{.Names}}\t{{.Label "com.ddev.site-name"}}'],
+                capture_output=True, text=True, check=False, timeout=10,
+            ).stdout
+        except (OSError, subprocess.TimeoutExpired):
+            text = ""
+    m = {}
+    for line in text.splitlines():
+        p = line.split("\t")
+        if len(p) >= 2:
+            m[p[0]] = {"name": p[1], "project": (p[2] if len(p) > 2 else "") or ""}
+    return m
+
+
+def container_id(cg):
+    mm = CGROUP_ID.search(cg or "")
+    return (mm.group(1) or mm.group(2)) if mm else None
+
+
+def runner_kind(args):
+    if EXCLUDE.search(args):
+        return None
+    for kind, rx in RUNNERS:
+        if rx.search(args):
+            return kind
+    return None
+
+
+def ddev_project_for_dir(d):
+    """Host-run tests: nearest .ddev/config.yaml name, else the directory name."""
+    cur = d
+    while cur and cur != "/":
+        cfg = os.path.join(cur, ".ddev", "config.yaml")
+        if os.path.isfile(cfg):
+            try:
+                for line in open(cfg):
+                    mm = re.match(r"^name:\s*['\"]?([^'\"\s#]+)", line)
+                    if mm:
+                        return mm.group(1)
+            except OSError:
+                pass
+            return os.path.basename(cur)
+        cur = os.path.dirname(cur)
+    return os.path.basename(d) if d else "host"
+
+
+def session_name(pid):
+    """Name a claude process from the shared session registry (peer-enabled
+    containers + host). Registry files are keyed by the pid INSIDE the
+    session's own pid namespace, so map host pid -> NSpid + ns."""
+    if os.environ.get("TESTS_RUNNING_NO_PROC"):
+        return None
+    try:
+        nspid = None
+        for line in open(f"/proc/{pid}/status"):
+            if line.startswith("NSpid:"):
+                nspid = line.split()[-1]
+        ns = os.readlink(f"/proc/{pid}/ns/pid").replace("pid:", "")
+    except OSError:
+        return None
+    reg = os.path.join(os.environ.get("CLAUDE_CONFIG_DIR", os.path.expanduser("~/.claude")), "sessions", f"{nspid}.json")
+    try:
+        rec = json.load(open(reg))
+    except (OSError, ValueError):
+        return None
+    dom = rec.get("pidDomain") or ""
+    if dom and not dom.endswith(ns):
+        return None
+    return rec.get("name")
+
+
+def owner_of(pid, procs):
+    seen = set()
+    cur = procs.get(pid)
+    while cur and cur["pid"] not in seen and cur["pid"] > 1:
+        seen.add(cur["pid"])
+        a = cur["args"]
+        first = a.split()[0] if a else ""
+        if os.path.basename(first) == "claude" or re.match(r"^claude(\s|$)", a):
+            return {"kind": "claude", "pid": cur["pid"], "name": session_name(cur["pid"])}
+        if re.search(r"(^|/)supervisord(\s|$)", a):
+            return {"kind": "supervisord", "pid": cur["pid"], "name": None}
+        if "containerd-shim" in a:
+            break
+        cur = procs.get(cur["ppid"])
+    return {"kind": "shell", "pid": None, "name": None}
+
+
+def label_of(args):
+    toks = []
+    for t in args.split():
+        if t.startswith("/") and "/" in t[1:]:
+            t = os.path.basename(t)
+        toks.append(t)
+    # drop interpreter noise
+    while toks and toks[0] in ("node", "php", "python", "python3", "sh", "bash", "-c", "exec"):
+        toks.pop(0)
+    s = " ".join(toks)
+    return s if len(s) <= 70 else s[:67] + "..."
+
+
+def scan():
+    procs = read_ps()
+    docker = read_docker()
+    matched = {pid: k for pid, p in procs.items() if (k := runner_kind(p["args"]))}
+    runs = []
+    for pid, kind in matched.items():
+        p = procs[pid]
+        cid = container_id(p["cgroup"])
+        # Root of the run = no matching ancestor in the same container.
+        anc = procs.get(p["ppid"])
+        is_child = False
+        seen = set()
+        while anc and anc["pid"] not in seen and anc["pid"] > 1:
+            seen.add(anc["pid"])
+            if anc["pid"] in matched and container_id(anc["cgroup"]) == cid:
+                is_child = True
+                break
+            anc = procs.get(anc["ppid"])
+        if is_child:
+            continue
+        if cid:
+            c = docker.get(cid)
+            if not c:
+                continue  # not a running container we know (exited, or non-DDEV and unlabelled)
+            project = c["project"] or c["name"]
+            container = c["name"]
+        else:
+            if os.environ.get("TESTS_RUNNING_NO_PROC"):
+                cwd = ""
+            else:
+                try:
+                    cwd = os.readlink(f"/proc/{pid}/cwd")
+                except OSError:
+                    cwd = ""
+            project = ddev_project_for_dir(cwd) if cwd else "host"
+            container = "host"
+        sm = SLOT_RE.match(project)
+        runs.append({
+            "project": project,
+            "base": sm.group("base") if sm else project,
+            "slot": sm.group("slot") if sm else ("host" if container == "host" else "main"),
+            "container": container,
+            "kind": kind,
+            "label": label_of(p["args"]),
+            "pid": pid,
+            "elapsed_s": p["etimes"],
+            "owner": owner_of(pid, procs),
+        })
+    runs.sort(key=lambda r: (r["base"], r["slot"] != "main", r["slot"], -r["elapsed_s"]))
+    return runs
+
+
+def fmt_dur(s):
+    h, rem = divmod(int(s), 3600)
+    m, sec = divmod(rem, 60)
+    return f"{h}h{m:02d}m" if h else (f"{m}m" if m else f"{sec}s")
+
+
+def owner_str(o):
+    if o["kind"] == "claude":
+        return f"claude {o['name']}" if o.get("name") else f"claude pid {o['pid']}"
+    return o["kind"]
+
+
+def short(runs):
+    if not runs:
+        return ""
+    groups = {}
+    for r in runs:
+        g = groups.setdefault(r["base"], {"slots": [], "elapsed": 0})
+        if r["slot"] not in g["slots"]:
+            g["slots"].append(r["slot"])
+        g["elapsed"] = max(g["elapsed"], r["elapsed_s"])
+    return " · ".join(f"{b} {'+'.join(g['slots'])} {fmt_dur(g['elapsed'])}" for b, g in groups.items())
+
+
+def main(argv):
+    as_json = "--json" in argv
+    as_short = "--short" in argv
+    check = "--check" in argv
+    projects = [argv[i + 1] for i, a in enumerate(argv) if a == "--project" and i + 1 < len(argv)]
+    if "-h" in argv or "--help" in argv:
+        print(__doc__.strip())
+        return 0
+    runs = scan()
+    if projects:
+        runs = [r for r in runs if r["project"] in projects]
+    if as_json:
+        print(json.dumps(runs, indent=None if check else 2))
+    elif as_short:
+        print(short(runs))
+    elif not check:
+        if not runs:
+            print("No test runs.")
+        else:
+            print(f"{'PROJECT':<24} {'SLOT':<5} {'RUNNER':<13} {'ELAPSED':>8}  {'OWNER':<22} COMMAND")
+            for r in runs:
+                print(f"{r['project']:<24} {r['slot']:<5} {r['kind']:<13} {fmt_dur(r['elapsed_s']):>8}  "
+                      f"{owner_str(r['owner']):<22} {r['label']}")
+    if check:
+        if not as_json and not as_short and runs:
+            for r in runs:
+                print(f"  {r['project']} [{r['slot']}] {r['kind']} {fmt_dur(r['elapsed_s'])} "
+                      f"({owner_str(r['owner'])}): {r['label']}")
+        return 1 if runs else 0
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

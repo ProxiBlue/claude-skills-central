@@ -1,0 +1,11 @@
+# Host-owned repos that have a DDEV Claude launcher but are NOT container-project work.
+# host-takeover-guard.py leaves these alone. One absolute path per line.
+# Lucas 2026-12-02 ("Build, scoped"): billing/website stays committable from host.
+# Only Lucas edits this file. Agents never add a project here to get past the guard.
+
+# billing = the proxiblue.com.au website + blog, published from host sessions
+/home/lucas/workspace/proxiblue/billing
+
+# fleet profile templates, maintained by host sessions
+/home/lucas/workspace/proxiblue/ddev_project_template
+/home/lucas/workspace/proxiblue/ddev_project_template_python

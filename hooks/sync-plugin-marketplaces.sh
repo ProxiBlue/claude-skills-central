@@ -15,6 +15,11 @@
 
 set -e
 
+# Fleet user-scope settings (Remote Control + mobile push, Lucas 2026-12-03). Rides on
+# this hook because every project already runs it at post-start. Before the seed check
+# below, which can exit early.
+bash "$(dirname "$0")/ensure-user-settings.sh" || true
+
 SEED=/var/www/html/.claude/plugins-seed/known_marketplaces.json
 DEST=~/.claude/plugins/known_marketplaces.json
 

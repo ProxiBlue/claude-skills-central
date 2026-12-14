@@ -2,6 +2,7 @@
 paths:
   - ".claude/plans/**"
   - "plans/**"
+  - "**/hooks/host-takeover-guard.py"
 ---
 
 # HCF plan-orchestrate — MANDATORY pb-hcf wire (replaces legacy overlay)
@@ -22,6 +23,73 @@ pb-hcf v0.3.0 lines up:
 |---|---|
 | (A) codegraph-reviewer (per-task) | `.claude/agents/codegraph-reviewer.md` with `phase: post-implementation`, `order: 30`, `mode: single` (whole-diff at plan-end). For per-batch cadence, switch `phase` to `post-batch`. |
 | (B) test deferral | **Not yet rehomed.** Currently uses HCF defaults. Mitigate per-project via `.claude/testing.md` scoping — see "Open concern" below. |
+
+## Who runs a project's plan: the project session, never the host (Lucas 2026-12-02)
+
+Plan-create, plan-orchestrate and the HCF workers (tdd-worker, standards-enforcer,
+devils-advocate) for a project run **in that project's own container session only**. A host
+session assists: host-only ops, answers, and security calls on requests. It never orchestrates a
+project's plan, spawns its workers, commits in its worktrees, or takes over a task or handover.
+A plan or task that needs a new owner goes to another session of the same project. If none is
+live, it goes to a chatroom thread for that project, never to the host.
+
+Enforced by `hooks/host-takeover-guard.py` (host only). It blocks the Skill call, the worker
+spawns and git writes in project repos and worktrees. Full rule: `peer-messaging.md` → "Host
+assists, never takes over". Trigger: 2026-12-01, a host session ran a tdd-worker for pdftovec
+task 016 in the project worktree.
+
+## How-to videos and docs/tutorials: go-live steps (Lucas 2026-12-03, amended 2026-12-08, global)
+
+"all features must get a narrated howto video that is part of its documentation" (12-03). Amended
+12-08: "videos and docs/tutorials must always only ever come on the final steps. before go live. at
+this point in a plan the features can change." and "at a git merge to live (or even uat) the
+question must be asked: make video tutorial / video docs?". Every project, every stack.
+
+- **Never a plan task.** How-to videos, Shorts, tutorials, user guides, help/docs pages and
+  blog/forum posts go on the plan's go-live list (`## Go-live steps` in `_plan.md`, details in
+  `_golive.md`), not in the task DAG. Docs a test enforces stay with the code task that adds the
+  setting; a new package's README and CHANGELOG entries stay tasks too.
+- **When.** After the full suite, the commit and `/verify-feature`, before the push, recorded from
+  the final committed build (`git status` clean, HEAD = the commit going out) on dev or review.
+- **Asked at the merge.** `/deploy-check` (the only push path to live/uat) runs `golive-check.py`
+  and asks Lucas "make video tutorial / video docs?": now (stop the push, make them, re-run), after
+  this push (items stay open, asked again next push), or not needed (ticked `skip: <reason>`).
+  Ticked videos are checked there: README lines, narration, voiced mp4 with audio, no mp4 in git.
+
+- **Scope.** Real features: anything a person uses. That means a new page, tool, flow, form,
+  offer or pricing option, an admin screen, grid, action or setting, or a changed way of using
+  one. Admin and staff videos stay private. **Exempt:** bug and security fixes, refactors,
+  upgrades, copy changes, small additions (a notice, a social card), and tooling, CI, tests,
+  docs or infra work. A line `howto-video: skip <reason>` in `_plan.md` overrides. Unsure = make
+  the video.
+- **Storage (owner decision).** The source lives in the repo in `docs/videos/<feature>/`: the
+  Playwright recorder script, the assembly spec, `narration.json` and a `README.md` with
+  `Voice:` and `Video:` lines. The rendered mp4 stays out of git (`docs/videos/*/out/`, ignored).
+  It is uploaded unlisted or private (YouTube) by Lucas or by the project's own upload skill. The
+  feature's doc page links it, or says `video: rendered, awaiting upload` until it is uploaded.
+- **How it is made.** Record the finished, committed feature on dev or review (never live) at 1920x1080 with
+  a visible cursor and demo data only. Assemble a silent mp4. Write `narration.json` in Lucas's
+  voice style (`write_as_lucas`). Voice it with the local voice (next section).
+- **Done** = the source is committed, the voiced mp4 is rendered with an audio track, the doc page
+  links it or has the placeholder, and the mp4 path is in the handover for Lucas to watch.
+  Uploading is his call.
+- **Projects with their own video pipeline** keep it and its extra rules; the docs folder README
+  points at it. Craft Ready, for example, keeps `scripts/video/`, the Short and the channel rules.
+- **Enforced** on wired projects (pb-hcf 0.7.0): `post-plan-howto-video` (post-plan 28) moves any
+  video/tutorial/user-docs task out of the DAG and writes `_golive.md`;
+  `post-implementation-howto-video` (post-implementation 60) only checks the go-live list exists
+  and never blocks; `post-commit-build-summary` lists the open items; `/deploy-check`
+  (proxiblue-skills 0.7.0) asks the question and runs the mp4 checks. HCF plan-create (mirror
+  2.0.3) has the `## Go-live steps` section in its `_plan.md` template.
+
+## Voicing video tasks: the local voice (Lucas 2026-12-03)
+
+Every video task is voiced through the shared self-hosted voice service on the host (skill
+`local-voice`, full rule `local-voice.md`): Lucas's voice, with no quota and no per-character
+cost. Voicing never waits for a credit reset, and a video is never ticketed for later over budget.
+If the voice service is down, the video task is **not done**: fix it, or ask a live host session
+(`host-ops`), which starts it. Never use ElevenLabs or any other TTS, and never ship a silent or
+captions-only video. The ElevenLabs budget rule (`elevenlabs-budget.md`) is superseded.
 
 ## How to apply
 
@@ -57,6 +125,12 @@ Why: in one session (#462) the quorum found real issues but its suggested fixes 
 ## Workers never dump Magento config
 
 tdd-workers (and any agent in a plan run) never run `bin/magento app:config:dump`, `app:config:import`, or `config:set --lock-config` / `--lock-env`. Read `app/etc/env.php` with the Read tool or `php -r`, never by dumping. A dump rewrites `app/etc/config.php` into a full system/scopes/themes export (carrying keys, locking every admin field on deploy) and strips values out of `env.php` — pvcpipesupplies #465 (2026-09-22) nearly committed exactly that. Deterministically enforced by `hooks/magento-config-dump-guard.sh`; this line exists so workers don't burn a turn discovering the block.
+
+## UI work uses the design system (owner directive 2026-11-27)
+
+When a plan creates or changes UI (templates, CSS/Tailwind, components, HTML routes, email templates), it must use the project's design system. See `design-system.md` (in this directory) and the fleet playbook it links.
+- **plan-create:** read `.claude/design-system.md` during Discovery. Give every UI task the tokens and components it must use; no task may add raw colours, fonts or sizes. A new page or big visual change links its Claude Design mockup, which the owner picked. If the project has no approved or waived design system, the plan stops and asks the owner; it doesn't invent a look.
+- **Enforced** on wired projects by `post-plan-design-system` (post-plan 25: BLOCK without a design system; writes a `## Design system` section into each UI task) and `post-implementation-design-review` (post-implementation 35: `design-token-check.sh` + desktop and phone screenshots, PUSHBACK on raw values or visual drift). Enable both with `/pb-hcf:wire --enable=post-plan-design-system,post-implementation-design-review`, once the project's `.claude/design-system.md` is approved or waived. On the shared fleet target (`~/claude-code-magento-agents/`), every project that uses it needs that file first.
 
 ## Open concern — test deferral
 
