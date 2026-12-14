@@ -1,0 +1,24 @@
+      1       0  900000 0::/init.scope /sbin/init
+2453784       1  111460 0::/system.slice/containerd.service /usr/bin/containerd-shim-runc-v2 -namespace moby -id 49c83670cb98a6272c77a414d5f9d2b0a2141f2ac252dfe032edc22a6dd58dd3
+2487173 2453784  111299 0::/system.slice/docker-49c83670cb98a6272c77a414d5f9d2b0a2141f2ac252dfe032edc22a6dd58dd3.scope bash -c set -eu && ( /mnt/ddev_config/commands/web/claude )
+2487186 2487173  111299 0::/system.slice/docker-49c83670cb98a6272c77a414d5f9d2b0a2141f2ac252dfe032edc22a6dd58dd3.scope /bin/bash /mnt/ddev_config/commands/web/claude
+2487194 2487186  111299 0::/system.slice/docker-49c83670cb98a6272c77a414d5f9d2b0a2141f2ac252dfe032edc22a6dd58dd3.scope claude --mcp-config /home/lucas/.claude/mcp.json
+1624246 2487194    3269 0::/system.slice/docker-49c83670cb98a6272c77a414d5f9d2b0a2141f2ac252dfe032edc22a6dd58dd3.scope /bin/bash -c source /home/lucas/.claude/shell-snapshots/snapshot-bash-1795509285988-act727.sh 2>/dev/null || true && yarn --silent test:all --slots=t1
+1624295 1624246    3269 0::/system.slice/docker-49c83670cb98a6272c77a414d5f9d2b0a2141f2ac252dfe032edc22a6dd58dd3.scope node /usr/local/bin/yarn --silent test:all --slots=t1
+1624872 1624295    3269 0::/system.slice/docker-49c83670cb98a6272c77a414d5f9d2b0a2141f2ac252dfe032edc22a6dd58dd3.scope /bin/sh -c bash ../../../bin/test-parallel --slots=t1
+1624873 1624872    3269 0::/system.slice/docker-49c83670cb98a6272c77a414d5f9d2b0a2141f2ac252dfe032edc22a6dd58dd3.scope /mnt/n/bin/node /var/www/html/tests/m2-hyva-playwright/node_modules/.bin/ts-node --transpile-only /var/www/html/tests/apps/pps/parallel/run.ts
+2339820 1624873    1205 0::/system.slice/docker-49c83670cb98a6272c77a414d5f9d2b0a2141f2ac252dfe032edc22a6dd58dd3.scope npm exec playwright test --test-list /var/www/html/test-results/parallel/x/test-list.txt --workers=4
+2340336 2339820    1205 0::/system.slice/docker-49c83670cb98a6272c77a414d5f9d2b0a2141f2ac252dfe032edc22a6dd58dd3.scope sh -c playwright test --test-list /var/www/html/test-results/parallel/x/test-list.txt --workers=4
+2340337 2340336    1205 0::/system.slice/docker-49c83670cb98a6272c77a414d5f9d2b0a2141f2ac252dfe032edc22a6dd58dd3.scope /mnt/n/bin/node /var/www/html/tests/apps/node_modules/.bin/playwright test --test-list /var/www/html/test-results/parallel/x/test-list.txt --workers=4
+2342615 2340337    1199 0::/system.slice/docker-49c83670cb98a6272c77a414d5f9d2b0a2141f2ac252dfe032edc22a6dd58dd3.scope /mnt/n/bin/node /var/www/html/tests/m2-hyva-playwright/node_modules/playwright/lib/common/process.js
+2343356 2342615    1197 0::/system.slice/docker-49c83670cb98a6272c77a414d5f9d2b0a2141f2ac252dfe032edc22a6dd58dd3.scope /opt/playwright-browsers/chromium_headless_shell-1208/chrome-headless-shell-linux64/chrome-headless-shell --headless
+2741657       1  109996 0::/system.slice/docker-9d2c923b4902ec83d44413cf7e48b1520d7fd64c235930b9013e365eca4b7f8e.scope /usr/bin/python3 /usr/bin/supervisord -n -c /etc/supervisor/supervisord-nginx-fpm.conf
+1598112 2741657    3335 0::/system.slice/docker-9d2c923b4902ec83d44413cf7e48b1520d7fd64c235930b9013e365eca4b7f8e.scope bash -c bash /var/www/html/bin/test-slot-agent; exit_code=$?
+1598115 1598112    3335 0::/system.slice/docker-9d2c923b4902ec83d44413cf7e48b1520d7fd64c235930b9013e365eca4b7f8e.scope node /var/www/html/tests/m2-hyva-playwright/node_modules/.bin/ts-node --transpile-only /var/www/html/tests/apps/pps/parallel/slot-agent.ts
+2464904 1598115    1118 0::/system.slice/docker-9d2c923b4902ec83d44413cf7e48b1520d7fd64c235930b9013e365eca4b7f8e.scope npm exec playwright test --test-list /var/www/html/test-results/parallel/jobs/j1/test-list.txt --workers=1
+2465134 2464904    1118 0::/system.slice/docker-9d2c923b4902ec83d44413cf7e48b1520d7fd64c235930b9013e365eca4b7f8e.scope node /var/www/html/tests/apps/node_modules/.bin/playwright test --test-list /var/www/html/test-results/parallel/jobs/j1/test-list.txt --workers=1
+ 339864  339106  170029 0::/system.slice/docker-aa5982c00f8208a4c073f4bf922cc6df25a5640ce3e46e71c9e299af00000000.scope npm exec @playwright/mcp --no-sandbox --isolated
+ 339994  339864  170028 0::/system.slice/docker-aa5982c00f8208a4c073f4bf922cc6df25a5640ce3e46e71c9e299af00000000.scope node /mnt/cache/node_modules/.bin/playwright-mcp --no-sandbox --isolated
+ 900001  900000      40 0::/user.slice/user-1000.slice/session-2.scope grep -E playwright test
+ 900002  900000      12 0::/system.slice/docker-aa5982c00f8208a4c073f4bf922cc6df25a5640ce3e46e71c9e299af00000000.scope vitest --watch
+ 900003  900000      12 0::/system.slice/docker-ffff000000000000000000000000000000000000000000000000000000000000.scope vendor/bin/phpunit --testsuite unit
