@@ -129,6 +129,7 @@ the fleet `logs-uat` / `logs-prod` MCP entries (host service
   | 1:3 | pps prod | `LOGS_W_PPS_PROD` | `LOGS_R_PPS_PROD` |
   | 2:2 | lcd uat (Jelastic test box) | `LOGS_W_LCD_UAT` | `LOGS_R_LCD_UAT` |
   | 2:3 | lcd prod (Jelastic live box) | `LOGS_W_LCD_PROD` | `LOGS_R_LCD_PROD` |
+  | 3:3 | pdftovec prod (craftready.store, on this droplet; shipper `logship-pdftovec/`) | `LOGS_W_PDFTOVEC_PROD` | `LOGS_R_PDFTOVEC_PROD` |
   | 1:1 | (reserved: pps dev, not shipped) | – | – |
 
 - **Tokens** live in `/opt/bugsink/.env` (compose `:?` refs → caddy env →

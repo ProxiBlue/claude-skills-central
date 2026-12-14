@@ -1,0 +1,341 @@
+# Vector log shipping on the bugsink droplet: pdf2vec prod (craftready.store) -> the central
+# VictoriaLogs on the same droplet, tenant 3:3 (pdftovec prod). Lucas 2026-12-08: "yes add log
+# shipping", so agents read live logs through the logs-prod MCP instead of SSH.
+# Installed by install.sh in this directory; runs as systemd unit pb-logship. README.md beside it.
+#
+# Shipped:
+#   app        journald of pdf2vec.service + its timers' services: structlog JSON lines become
+#              fields (event, level, job_id, status...), uvicorn access lines become
+#              source=uvicorn_access with method/path/status, the rest goes out as text.
+#   systemd    systemd's own lines about those units (start/stop/kill/OOM/timeouts).
+#   caddy      Caddy's JSON access log for the craftready/quietbookcut vhost: method, uri,
+#              status, duration, size, host, a bot flag.
+# NOT shipped: client IP, port, user agent, referer, request/response headers, TLS details.
+# Emails, card numbers, secrets and auth headers are redacted in every field.
+# Never put a dollar sign in a comment: Vector interpolates env-var syntax even there.
+data_dir: "${VECTOR_DATA_DIR}"
+
+sources:
+  journal:
+    type: journald
+    # systemd 250-257 (the droplet runs 255) refuses false; since_now ships only new lines anyway.
+    current_boot_only: true
+    since_now: true
+    include_matches:
+      _SYSTEMD_UNIT:
+        - pdf2vec.service
+        - pdf2vec-expire.service
+        - pdf2vec-watchdog.service
+        - pdf2vec-backup.service
+      UNIT:
+        - pdf2vec.service
+        - pdf2vec-expire.service
+        - pdf2vec-watchdog.service
+        - pdf2vec-backup.service
+    journalctl_path: "${JOURNALCTL_PATH:-journalctl}"
+
+  caddy_access:
+    type: file
+    include:
+      - "${CADDY_ACCESS_LOG:-/var/lib/docker/volumes/bugsink_caddy_data/_data/access-quietbookcut.log}"
+    read_from: end
+    fingerprint:
+      strategy: checksum
+    max_line_bytes: 262144
+
+transforms:
+  parse_journal:
+    type: remap
+    inputs:
+      - journal
+    source: |
+      ts = .timestamp
+      unit = string(._SYSTEMD_UNIT) ?? ""
+      named = string(.UNIT) ?? ""
+      msg = string(.message) ?? ""
+      prio = to_int(.PRIORITY) ?? 6
+      out = {"ts": ts, "project": "pdftovec", "env": "prod", "host": get_hostname() ?? ""}
+      if unit == "init.scope" || (unit == "" && named != "") {
+        out.source = "systemd"
+        out.unit = named
+        out.message = msg
+        out.level = if prio <= 3 { "error" } else if prio == 4 { "warning" } else { "info" }
+      } else {
+        out.unit = unit
+        out.source = if unit == "pdf2vec.service" { "app" } else { "job" }
+        access, access_err = parse_regex(msg, r'^INFO:\s+(?:\S+ )?- "(?P<method>[A-Z]+) (?P<path>\S+) (?P<proto>[^"]*)" (?P<status>\d{3})')
+        parsed, json_err = parse_json(msg)
+        if access_err == null {
+          out.source = "uvicorn_access"
+          method = string(access.method) ?? ""
+          path = string(access.path) ?? ""
+          code = string(access.status) ?? ""
+          out.method = method
+          out.path = path
+          out.status = to_int(code) ?? 0
+          out.level = "info"
+          out.message = method + " " + path + " " + code
+        } else if json_err == null && is_object(parsed) {
+          fields = object!(parsed)
+          # structlog fields are searchable; the fields set above win on a name clash.
+          out = merge(fields, out)
+          ev = string(fields.event) ?? ""
+          out.message = if ev != "" { ev } else { msg }
+          fallback_level = if prio <= 3 { "error" } else { "info" }
+          out.level = string(fields.level) ?? fallback_level
+        } else {
+          out.message = msg
+          out.level = if prio <= 3 { "error" } else if prio == 4 { "warning" } else if starts_with(msg, "ERROR") || starts_with(msg, "Traceback") { "error" } else { "info" }
+        }
+      }
+      . = out
+
+  parse_caddy:
+    type: remap
+    inputs:
+      - caddy_access
+    source: |
+      raw = string(.message) ?? ""
+      d, err = parse_json(raw)
+      out = {"ts": .timestamp, "project": "pdftovec", "env": "prod", "source": "caddy_access", "host": get_hostname() ?? ""}
+      if err == null && is_object(d) {
+        req = object(d.request) ?? {}
+        method = string(req.method) ?? ""
+        uri = string(req.uri) ?? ""
+        status = to_int(d.status) ?? 0
+        took = to_float(d.duration) ?? 0.0
+        agents = array(req.headers."User-Agent") ?? []
+        agent = string(agents[0]) ?? ""
+        t = to_float(d.ts) ?? 0.0
+        if t > 0.0 {
+          out.ts = from_unix_timestamp(to_int(t * 1000000.0), unit: "microseconds") ?? out.ts
+        }
+        out.method = method
+        out.uri = uri
+        out.status = status
+        out.duration = took
+        out.size = to_int(d.size) ?? 0
+        out.vhost = string(req.host) ?? ""
+        out.proto = string(req.proto) ?? ""
+        out.bot = match(agent, r'(?i)bot|crawl|spider|slurp|bingpreview|facebookexternalhit|headless|python-requests|curl/|wget/|go-http-client|scrapy|ahrefs|semrush|mj12|petal|bytespider|gptbot|claudebot|ccbot|perplexity')
+        out.level = if status >= 500 { "error" } else if status >= 400 { "warning" } else { "info" }
+        out.message = method + " " + uri + " " + to_string(status) + " " + to_string(round(took, precision: 3)) + "s"
+      } else {
+        out.level = "info"
+        out.message = raw
+      }
+      . = out
+
+  redact:
+    type: remap
+    inputs:
+      - parse_journal
+      - parse_caddy
+    drop_on_error: true
+    source: |
+      . = map_values(., recursive: true) -> |value| {
+        if is_string(value) {
+          value, _email_err = replace(value, r'(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b', "[email]")
+          value = replace(value, r'(?i)\b[A-Z0-9._-]+%40[A-Z0-9.-]+\.[A-Z]{2,}\b', "[email]")
+          value = replace(value, r'\b[3-6](?:\d[ -]?){11,17}\d\b', "[card]")
+          value = replace(value, r'(?i)([a-z_]*(?:password|passwd|pass|pwd|token|key|secret)[a-z_]*\s*=\s*)[^&\s"]*', "$$1[redacted]")
+          value = replace(value, r'(?i)("?authorization"?\s*[:=]\s*"?)(?:basic|bearer)?\s*[A-Za-z0-9\-._~+/]+=*("?)', "$$1[redacted]$$2")
+        }
+        value
+      }
+      truncated_message, truncate_err = truncate(.message, 65536, suffix: "…[truncated]")
+      if truncate_err == null {
+        .message = truncated_message
+      }
+
+tests:
+  - name: structlog JSON line becomes fields, event is the message
+    inputs:
+      - insert_at: parse_journal
+        type: log
+        log_fields:
+          message: '{"job_id": "5b1be344-fe4f-4526-a89d-81758183d379", "attempt": 1, "status": 402, "event": "pattern_decode_retry", "level": "warning"}'
+          _SYSTEMD_UNIT: pdf2vec.service
+          PRIORITY: "6"
+    outputs:
+      - extract_from: parse_journal
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.source, "app")
+              assert_eq!(.message, "pattern_decode_retry")
+              assert_eq!(.event, "pattern_decode_retry")
+              assert_eq!(.level, "warning")
+              assert_eq!(.job_id, "5b1be344-fe4f-4526-a89d-81758183d379")
+              assert_eq!(.status, 402)
+              assert_eq!(.project, "pdftovec")
+              assert_eq!(.env, "prod")
+              assert_eq!(.unit, "pdf2vec.service")
+
+  - name: structlog field named source or project cannot move the stream
+    inputs:
+      - insert_at: parse_journal
+        type: log
+        log_fields:
+          message: '{"event": "x", "level": "info", "source": "evil", "project": "pps", "env": "uat"}'
+          _SYSTEMD_UNIT: pdf2vec.service
+    outputs:
+      - extract_from: parse_journal
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.source, "app")
+              assert_eq!(.project, "pdftovec")
+              assert_eq!(.env, "prod")
+
+  - name: uvicorn access line -> method, path, status
+    inputs:
+      - insert_at: parse_journal
+        type: log
+        log_fields:
+          message: 'INFO:      - "POST /patterns/decode HTTP/1.1" 202 Accepted'
+          _SYSTEMD_UNIT: pdf2vec.service
+    outputs:
+      - extract_from: parse_journal
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.source, "uvicorn_access")
+              assert_eq!(.method, "POST")
+              assert_eq!(.path, "/patterns/decode")
+              assert_eq!(.status, 202)
+              assert_eq!(.message, "POST /patterns/decode 202")
+
+  - name: plain uvicorn line ships as text
+    inputs:
+      - insert_at: parse_journal
+        type: log
+        log_fields:
+          message: 'INFO:     Application startup complete.'
+          _SYSTEMD_UNIT: pdf2vec.service
+          PRIORITY: "6"
+    outputs:
+      - extract_from: parse_journal
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.source, "app")
+              assert_eq!(.message, "INFO:     Application startup complete.")
+              assert_eq!(.level, "info")
+
+  - name: systemd line about the unit is source systemd, error priority kept
+    inputs:
+      - insert_at: parse_journal
+        type: log
+        log_fields:
+          message: "pdf2vec.service: Main process exited, code=killed, status=9/KILL"
+          _SYSTEMD_UNIT: init.scope
+          UNIT: pdf2vec.service
+          PRIORITY: "3"
+    outputs:
+      - extract_from: parse_journal
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.source, "systemd")
+              assert_eq!(.unit, "pdf2vec.service")
+              assert_eq!(.level, "error")
+
+  - name: timer job unit is source job
+    inputs:
+      - insert_at: parse_journal
+        type: log
+        log_fields:
+          message: '{"event": "expired_jobs_removed", "level": "info", "count": 3}'
+          _SYSTEMD_UNIT: pdf2vec-expire.service
+    outputs:
+      - extract_from: parse_journal
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.source, "job")
+              assert_eq!(.unit, "pdf2vec-expire.service")
+              assert_eq!(.count, 3)
+
+  - name: caddy access line keeps request facts, drops IP, UA and headers
+    inputs:
+      - insert_at: parse_caddy
+        type: log
+        log_fields:
+          message: '{"level":"info","ts":1796684596.722,"logger":"http.log.access","msg":"handled request","request":{"remote_ip":"203.0.113.9","remote_port":"51234","client_ip":"203.0.113.9","proto":"HTTP/2.0","method":"POST","host":"craftready.store","uri":"/patterns/decode","headers":{"User-Agent":["Mozilla/5.0 (iPhone)"]},"tls":{"resumed":false,"version":772,"cipher_suite":4865,"proto":"h2","server_name":"craftready.store","ech":false}},"bytes_read":4249319,"user_id":"","duration":0.4123,"size":61,"status":202,"resp_headers":{"Content-Type":["application/json"]}}'
+    outputs:
+      - extract_from: parse_caddy
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.source, "caddy_access")
+              assert_eq!(.method, "POST")
+              assert_eq!(.uri, "/patterns/decode")
+              assert_eq!(.status, 202)
+              assert_eq!(.vhost, "craftready.store")
+              assert_eq!(.bot, false)
+              assert_eq!(.message, "POST /patterns/decode 202 0.412s")
+              assert_eq!(to_unix_timestamp!(.ts), 1796684596)
+              assert!(!contains(encode_json(.), "203.0.113.9"))
+              assert!(!contains(encode_json(.), "iPhone"))
+              assert!(!contains(encode_json(.), "cipher"))
+
+  - name: caddy 5xx is error level, crawler sets bot
+    inputs:
+      - insert_at: parse_caddy
+        type: log
+        log_fields:
+          message: '{"ts":1796684596.0,"request":{"method":"GET","host":"craftready.store","uri":"/","headers":{"User-Agent":["Mozilla/5.0 (compatible; Googlebot/2.1)"]}},"duration":20.1,"size":0,"status":502}'
+    outputs:
+      - extract_from: parse_caddy
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.level, "error")
+              assert_eq!(.bot, true)
+
+  - name: redact strips emails, cards, secrets and auth headers in every field
+    inputs:
+      - insert_at: redact
+        type: log
+        log_fields:
+          message: 'mail to jane.doe@example.com card 4111 1111 1111 1111 /reset?token=abc123&ok=1 Authorization: Bearer eyJhbGciOi.abc'
+          uri: '/auth/confirm?email=jane%40example.com&code=1'
+          source: app
+    outputs:
+      - extract_from: redact
+        conditions:
+          - type: vrl
+            source: |
+              assert!(!contains(string!(.message), "jane.doe"))
+              assert!(!contains(string!(.message), "4111 1111"))
+              assert!(!contains(string!(.message), "abc123"))
+              assert!(!contains(string!(.message), "eyJhbGciOi"))
+              assert!(contains(string!(.message), "ok=1"))
+              assert!(!contains(string!(.uri), "jane%40example.com"))
+
+sinks:
+  victorialogs:
+    type: http
+    inputs:
+      - redact
+    uri: "${VL_INGEST_URL}?_stream_fields=project,env,source&_time_field=ts&_msg_field=message"
+    encoding:
+      codec: json
+    framing:
+      method: newline_delimited
+    compression: gzip
+    auth:
+      strategy: bearer
+      token: "${VL_INGEST_TOKEN}"
+    request:
+      headers:
+        # without it VictoriaLogs answers 200 and ingests nothing
+        Content-Type: application/stream+json
+    buffer:
+      type: disk
+      max_size: 314572800
+      when_full: drop_newest
+    batch:
+      max_bytes: 1048576
+      timeout_secs: 5

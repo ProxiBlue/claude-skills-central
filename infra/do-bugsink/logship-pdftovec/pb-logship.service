@@ -1,0 +1,22 @@
+# Rendered by install.sh (__LS_ROOT__ / __LS_DATA__ replaced).
+[Unit]
+Description=pb-logship: Vector ships pdf2vec journald + Caddy access logs to the central log store
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+EnvironmentFile=__LS_ROOT__/config/vector.env
+ExecStart=__LS_ROOT__/bin/vector --config __LS_ROOT__/config/vector.yaml --threads 2 --graceful-shutdown-limit-secs 20
+Restart=always
+RestartSec=10
+# Root, but only able to READ any file (journal, Caddy's log in its docker volume) and write
+# its own data dir: no other capability survives, and it can never gain more.
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+AmbientCapabilities=
+NoNewPrivileges=yes
+Nice=10
+MemoryMax=256M
+WorkingDirectory=__LS_DATA__
+
+[Install]
+WantedBy=multi-user.target
