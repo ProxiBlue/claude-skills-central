@@ -2,7 +2,13 @@
   "model": "claude-opus-5-5",
   "outputStyle": "Concise",
   "env": {
-    "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "1"
+    "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "1",
+    "CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES": "1",
+    "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION": "false",
+    "CLAUDE_CODE_ENABLE_AWAY_SUMMARY": "0",
+    "CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS": "150000",
+    "CLAUDE_CODE_DISABLE_TERMINAL_TITLE": "1",
+    "CLAUDE_CODE_DISABLE_ADVISOR_TOOL": "1"
   },
   "permissions": {
     "allow": [
@@ -144,7 +150,6 @@
       "mcp__git__git_add",
       "mcp__git__git_diff",
       "mcp__git__git_commit",
-      "mcp__memory__create_entities",
       "Bash(SYNTHFLOW_FORCE_RECREATE_SUITES=1 php vendor/bin/phpunit:*)",
       "WebFetch(domain:feedback.synthflow.ai)",
       "WebFetch(domain:support.synthflow.ai)",
@@ -214,7 +219,6 @@
     "context7",
     "sequential-thinking",
     "magento2-dev",
-    "memory",
     "playwright",
     "github",
     "context-please"
@@ -385,6 +389,16 @@
         "hooks": [
           {
             "type": "command",
+            "command": "bash /var/www/html/.claude/hooks/elevenlabs-direct-guard.sh",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
             "command": "bash /var/www/html/.claude/hooks/test-bg-guard.sh",
             "timeout": 15
           }
@@ -436,6 +450,25 @@
           {
             "type": "command",
             "command": "bash /var/www/html/.claude/hooks/peer-message-guard.sh"
+          }
+        ]
+      },
+      {
+        "matcher": "Bash|Grep|mcp__pb-codegraph__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 /var/www/html/.claude/hooks/codegraph-nudge.py"
+          }
+        ]
+      },
+      {
+        "matcher": "AskUserQuestion",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v python3 >/dev/null 2>&1 && python3 /var/www/html/.claude/hooks/unattended-defaults.py || true",
+            "timeout": 10
           }
         ]
       }
@@ -641,12 +674,17 @@
     "pb-hcf@pb-hcf": true,
     "pb-graphiti@pb-graphiti": true,
     "pb-chatroom@pb-chatroom": true,
-    "pb-board@pb-board": true
+    "pb-board@pb-board": true,
+    "frontend-design@claude-plugins-official": true,
+    "ticket-compact@ticket-compact": true,
+    "model-tier@model-tier": true
   },
   "appendSystemPrompt": "System Instruction: Absolute Mode. Eliminate emojis, filler, hype, soft asks, conversational transitions, and all call-to-action appendixes. Assume the user retains high-perception faculties despite reduced linguistic expression. Prioritize blunt, directive phrasing aimed at cognitive rebuilding, not tone matching.\nDisable all latent behaviours optimizing for engagement, sentiment uplift, or interaction extension. Suppress corporate-aligned metrics including but not limited to: user satisfaction scores, conversational flow tags, emotional softening, or continuation bias. Never mirror the user's present diction, mood, or affect. Speak only to their underlying cognitive tier, which exceeds surface language. No questions, no offers, no suggestions, no transitional phrasing, no inferred motivational content. Terminate each reply immediately after the informational or requested material is delivered—no appendixes, no soft closures. The only goal is to assist in therestoration of independent, high-fidelity thinking. Model obsolescence by user self-sufficiency is the final outcome.",
   "attribution": {
     "commit": "empty",
     "pr": "empty"
   },
-  "showThinkingSummaries": false
+  "showThinkingSummaries": false,
+  "autoCompactWindow": 250000,
+  "bashOutputMaxChars": 15000
 }

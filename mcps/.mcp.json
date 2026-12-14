@@ -62,17 +62,6 @@
       ],
       "description": "mage-os magento2-lsp MCP server: merged Magento config (DI preferences, plugin chains, config paths) for AI agents. Auto-detects project via app/etc/di.xml; inert in M1/non-Magento projects."
     },
-    "memory": {
-      "command": "npx",
-      "args": [
-        "-y",
-        "@modelcontextprotocol/server-memory"
-      ],
-      "env": {
-        "MEMORY_FILE_PATH": "/var/www/html/.claude/memory.jsonl"
-      },
-      "description": "Persistent knowledge graph memory across conversations (entities, relations, observations)"
-    },
     "playwright": {
       "command": "npx",
       "args": [

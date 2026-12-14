@@ -1,0 +1,35 @@
+{
+  "permissions": {
+    "allow": [
+      "Read(~/ideas/**)",
+      "Read(~/.claude/projects/-home-lucas/memory/**)",
+      "Read(~/workspace/**)",
+      "Read(~/claude-skills-central/**)",
+      "Edit(~/ideas/**)",
+      "Bash(git add *)",
+      "Bash(git commit *)",
+      "Bash(git status*)",
+      "Bash(git log*)",
+      "Bash(ls *)",
+      "Bash(date*)",
+      "WebSearch",
+      "mcp__plugin_pb-graphiti_graphiti__search_nodes",
+      "mcp__plugin_pb-graphiti_graphiti__search_memory_facts",
+      "mcp__plugin_pb-graphiti_graphiti__get_episodes"
+    ],
+    "deny": [
+      "AskUserQuestion",
+      "PushNotification",
+      "SendMessage",
+      "mcp__plugin_pb-graphiti_graphiti__add_memory",
+      "mcp__plugin_pb-graphiti_graphiti__add_triplet",
+      "mcp__plugin_pb-graphiti_graphiti__delete_episode",
+      "mcp__plugin_pb-graphiti_graphiti__delete_entity_edge",
+      "mcp__plugin_pb-graphiti_graphiti__clear_graph",
+      "Edit(~/.claude/**)",
+      "Edit(~/claude-skills-central/**)",
+      "Edit(~/claude-plugins-central/**)",
+      "Edit(~/workspace/**)"
+    ]
+  }
+}

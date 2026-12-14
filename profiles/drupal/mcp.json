@@ -44,17 +44,6 @@
       ],
       "description": "Structured sequential thinking for complex problem-solving"
     },
-    "memory": {
-      "command": "npx",
-      "args": [
-        "-y",
-        "@modelcontextprotocol/server-memory"
-      ],
-      "env": {
-        "MEMORY_FILE_PATH": "/var/www/html/.claude/memory.jsonl"
-      },
-      "description": "Persistent knowledge graph memory across conversations (entities, relations, observations)"
-    },
     "playwright": {
       "command": "npx",
       "args": [

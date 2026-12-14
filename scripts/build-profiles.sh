@@ -27,28 +27,38 @@ PY_DROP_ALLOW='bin/magento|magento2-dev|composer|vendor/bin|(^|[( ])php[ :]|ddev
 # Python-only permission additions live in a data file so this script never
 # contains test-runner command text (test-run-shape-guard treats that as a wrapper).
 PY_ADD_ALLOW="$(cat "$ROOT/profiles/python/allow-extra.json")"
-PY_DROP_MCP='["database","magento2-dev","magento2-lsp","bricklayer","magento-standards","xdebug","pb-codegraph","logs-uat","logs-prod","buddy"]'
+# memory MCP is gone from the master (0 calls fleet-wide in 30 days; Graphiti + file memory cover it). host-tickets #12.
+PY_DROP_MCP='["database","magento2-dev","magento2-lsp","bricklayer","magento-standards","xdebug","pb-codegraph","logs-uat","buddy"]'
+# claude.ai account connectors the python projects never use. Not in any .mcp.json, so only
+# deniedMcpServers (by display name) keeps them out. host-tickets #12. Claude Docs stays.
+PY_DENY_CONNECTORS='[{"serverName":"claude.ai Xero"},{"serverName":"claude.ai Gmail"},{"serverName":"claude.ai Google Drive"},{"serverName":"claude.ai Google Calendar"}]'
 
 gen_python_settings() {
-  jq --arg drop "$PY_DROP_HOOKS" --arg dropAllow "$PY_DROP_ALLOW" --argjson add "$PY_ADD_ALLOW" '
+  jq --arg drop "$PY_DROP_HOOKS" --arg dropAllow "$PY_DROP_ALLOW" --argjson add "$PY_ADD_ALLOW" \
+     --argjson dropMcp "$PY_DROP_MCP" --argjson deny "$PY_DENY_CONNECTORS" '
     .hooks |= with_entries(.value |= map(
         .hooks |= map(select((.command // "") | test("/(" + $drop + ")\\.(sh|py)") | not))
       | select((.hooks | length) > 0)))
     | .hooks |= with_entries(select((.value | length) > 0))
     | .permissions.allow = ([.permissions.allow[] | select(test($dropAllow) | not)] + $add | unique)
     | .permissions.deny = [.permissions.deny[]? | select(test("magento|composer|php") | not)]
-    | .enabledMcpjsonServers = [.enabledMcpjsonServers[]? | select(. != "database" and . != "magento2-dev")]
+    | .enabledMcpjsonServers = [.enabledMcpjsonServers[]? | select(. as $s | $dropMcp | index($s) | not)]
     | .mcpServers = ((.mcpServers // {}) | del(.database, ."magento2-dev"))
+    | .deniedMcpServers = (((.deniedMcpServers // []) + $deny) | unique)
     | .autoApproveTools = [.autoApproveTools[]? | select(test("composer|magento|database") | not)]
     | .autoMode.allow = [.autoMode.allow[]? | select(test("Magento") | not)]
     | .enabledPlugins = ((.enabledPlugins // {}) | del(."pb-hcf-playwright-tdd@pb-hcf-playwright-tdd"))
+    | .enabledPlugins["cc-plugin-easel@builtin"] = false
     | .env.PB_STACK = "python"
   ' "$SETTINGS"
 }
 
 gen_python_mcp() {
-  jq --argjson drop "$PY_DROP_MCP" '
+  # profiles/python/mcp-overrides.json: per-server fields the python profile keeps
+  # (e.g. a pdftovec-specific logs-prod description), merged over the master entry.
+  jq --argjson drop "$PY_DROP_MCP" --argjson ov "$(cat "$ROOT/profiles/python/mcp-overrides.json")" '
     .mcpServers |= with_entries(select(.key as $k | $drop | index($k) | not))
+    | .mcpServers |= (. * $ov)
     | .mcpServers["mcp-debugger"] = {
         "command": "npx",
         "args": ["-y", "@debugmcp/mcp-debugger@0.25", "stdio"],

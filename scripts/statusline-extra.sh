@@ -129,10 +129,29 @@ printf -v ctx_seg '%s %s%d%%%s%s' \
   "$ctx_color" "$ctx_pct" "$RESET" \
   "$tokens_str"
 printf -v model_seg '%s%s%s' "$CYAN" "$model" "$RESET"
-proj=${cwd##*/}
+# Project: the DDEV project in a container (the cwd basename there is always "html"),
+# else the git top-level, else the cwd. The session's own name is appended when it says
+# something more than the project (host-ops, pdftovec-2, a /rename).
+proj="${DDEV_PROJECT:-}"
+if [ -z "$proj" ]; then
+  top=$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null)
+  proj=${top##*/}
+fi
+[ -z "$proj" ] && proj=${cwd##*/}
 [ -z "$proj" ] && proj="/"
+sname=$(printf '%s' "$input" | jq -r '.session_name // empty' 2>/dev/null)
+[ -n "$sname" ] && [ "$sname" != "$proj" ] && proj="$proj · $sname"
 git_seg=""
 branch="" dirty_count=0 ahead=0 behind=0
+# Worktree the session is in, so the panel shows at a glance which ticket a terminal is on
+# (owner 2026-12-11, host-tickets#3). worktree.name = a worktree session (EnterWorktree);
+# workspace.git_worktree = cwd inside any linked worktree; git fallback for older clients.
+wt=$(printf '%s' "$input" | jq -r '.worktree.name // .workspace.git_worktree // empty' 2>/dev/null)
+if [ -z "$wt" ] && [ -d "$cwd" ]; then
+  wt=$(cd "$cwd" 2>/dev/null && gd=$(git rev-parse --absolute-git-dir 2>/dev/null) \
+       && cd_=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) \
+       && [ -n "$gd" ] && [ "$gd" != "$cd_" ] && basename "$(git rev-parse --show-toplevel 2>/dev/null)")
+fi
 if [ -d "$cwd" ]; then
   git_dir=$(cd "$cwd" 2>/dev/null && git rev-parse --git-dir 2>/dev/null)
   if [ -n "$git_dir" ]; then
@@ -185,6 +204,7 @@ if [ -d "$cwd" ]; then
       [ "$behind" -gt 0 ] && extras="${extras} ${CYAN}↓${behind}${RESET}"
       [ "$dirty_count" -gt 0 ] && extras="${extras} ${CYAN}!${dirty_count}${RESET}"
       git_seg=" ${MAGENTA}${branch}${RESET}${marker}${extras}"
+      [ -n "$wt" ] && git_seg=" ${YELLOW}⎇ ${wt}${RESET}${git_seg}"
     fi
   fi
 fi
@@ -251,6 +271,13 @@ if [ -x "$_rs" ]; then
   _rl=$(bash "$_rs" --line --pct "$wk_pct" 2>/dev/null)
   [ -n "$_rl" ] && reset_seg="${MAGENTA}${_rl}${RESET}"
 fi
+# Claude credits about to expire unused (local grants file, no network).
+credit_seg=""
+_cs="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/claude-credit-expiry-check.sh"
+if [ -x "$_cs" ]; then
+  _cl=$(bash "$_cs" --line 2>/dev/null)
+  [ -n "$_cl" ] && credit_seg="${YELLOW}${_cl}${RESET}"
+fi
 sep=" ${DIM}|${RESET} "
 join_segs() {
   local first=1 s
@@ -262,17 +289,17 @@ join_segs() {
   done
 }
 if [ "$cols" -ge "$WIDE_MIN" ]; then
-  join_segs "$proj_seg" "$ctx_seg" "$model_seg" "$usage_seg" "$weekly_seg" "$wk_pace" "$reset_seg"
+  join_segs "$proj_seg" "$ctx_seg" "$model_seg" "$usage_seg" "$weekly_seg" "$wk_pace" "$reset_seg" "$credit_seg"
   printf '\n'
 elif [ "$cols" -ge "$MED_MIN" ]; then
   join_segs "$proj_seg" "$ctx_seg" "$model_seg"; printf '\n'
-  if [ -n "$usage_seg$weekly_seg$wk_pace$reset_seg" ]; then
-    join_segs "$usage_seg" "$weekly_seg" "$wk_pace" "$reset_seg"; printf '\n'
+  if [ -n "$usage_seg$weekly_seg$wk_pace$reset_seg$credit_seg" ]; then
+    join_segs "$usage_seg" "$weekly_seg" "$wk_pace" "$reset_seg" "$credit_seg"; printf '\n'
   fi
 else
   printf '%s\n' "$proj_seg"
   join_segs "$ctx_seg" "$model_seg"; printf '\n'
-  if [ -n "$usage_seg$weekly_seg$wk_pace$reset_seg" ]; then
-    join_segs "$usage_seg" "$weekly_seg" "$wk_pace" "$reset_seg"; printf '\n'
+  if [ -n "$usage_seg$weekly_seg$wk_pace$reset_seg$credit_seg" ]; then
+    join_segs "$usage_seg" "$weekly_seg" "$wk_pace" "$reset_seg" "$credit_seg"; printf '\n'
   fi
 fi

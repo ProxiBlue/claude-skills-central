@@ -8,7 +8,15 @@
       "Bash(docker exec silhouette-spike *)",
       "Bash(ddev silhouette *)"
     ],
-    "defaultMode": "auto"
+    "defaultMode": "auto",
+    "additionalDirectories": [
+      "/home/lucas/claude-skills-central",
+      "/home/lucas/claude-plugins-central",
+      "/home/lucas/claude-code-drupal-agents",
+      "/home/lucas/claude-code-magento-agents",
+      "/home/lucas/claude-code-node-agents",
+      "/home/lucas/claude-code-python-agents"
+    ]
   },
   "model": "opus",
   "skillOverrides": {
@@ -165,6 +173,16 @@
         "hooks": [
           {
             "type": "command",
+            "command": "bash /home/lucas/claude-skills-central/hooks/elevenlabs-direct-guard.sh",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
             "command": "bash /home/lucas/claude-skills-central/hooks/test-run-shape-guard.sh",
             "timeout": 15
           }
@@ -181,11 +199,41 @@
         ]
       },
       {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash /home/lucas/claude-skills-central/hooks/test-run-stop-guard.sh",
+            "timeout": 30
+          }
+        ]
+      },
+      {
         "matcher": "SendMessage",
         "hooks": [
           {
             "type": "command",
             "command": "bash /home/lucas/claude-skills-central/hooks/peer-message-guard.sh"
+          }
+        ]
+      },
+      {
+        "matcher": "Bash|Agent|Task|Skill",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 /home/lucas/claude-skills-central/hooks/host-takeover-guard.py",
+            "timeout": 15
+          }
+        ]
+      },
+      {
+        "matcher": "AskUserQuestion",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 /home/lucas/claude-skills-central/hooks/unattended-defaults.py",
+            "timeout": 10
           }
         ]
       }
@@ -289,6 +337,22 @@
             "type": "command",
             "command": "bash /home/lucas/claude-skills-central/scripts/claude-limit-reset-check.sh --startup",
             "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "bash /home/lucas/claude-skills-central/scripts/claude-credit-expiry-check.sh --startup",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 /home/lucas/claude-skills-central/hooks/host-ops-claim.py",
+            "timeout": 10
           }
         ]
       }
@@ -318,7 +382,10 @@
     "pb-chatroom@pb-chatroom": true,
     "hcf@hcf": true,
     "cloudflare@cloudflare": true,
-    "pb-board@pb-board": true
+    "pb-board@pb-board": true,
+    "stripe@claude-plugins-official": true,
+    "ticket-compact@ticket-compact": true,
+    "model-tier@model-tier": true
   },
   "extraKnownMarketplaces": {
     "hcf": {
@@ -338,6 +405,18 @@
         "source": "directory",
         "path": "/home/lucas/claude-plugins-central/seed/marketplaces/pb-board"
       }
+    },
+    "ticket-compact": {
+      "source": {
+        "source": "directory",
+        "path": "/home/lucas/claude-plugins-central/seed/marketplaces/ticket-compact"
+      }
+    },
+    "model-tier": {
+      "source": {
+        "source": "directory",
+        "path": "/home/lucas/claude-plugins-central/seed/marketplaces/model-tier"
+      }
     }
   },
   "modelSettings": {
@@ -353,9 +432,28 @@
       "options": {
         "graphiti_url": "http://localhost:8765/mcp"
       }
+    },
+    "ticket-compact@ticket-compact": {
+      "options": {
+        "handoffDir": ".handoffs",
+        "ceilingK": 250,
+        "floorK": 100
+      }
+    },
+    "model-tier@model-tier": {
+      "options": {
+        "lookupModel": "sonnet",
+        "listModel": "haiku",
+        "exploreModel": "haiku",
+        "denyUnclear": true,
+        "searchFloorK": 100
+      }
     }
   },
   "tui": "fullscreen",
+  "switchModelsOnFlag": true,
+  "remoteControlAtStartup": false,
+  "agentPushNotifEnabled": false,
   "skipAutoPermissionPrompt": true,
   "autoMode": {
     "environment": [
@@ -385,5 +483,15 @@
       "**Org-specific CLIs**: None configured",
       "No routine-under-<user>/ prefix qualifiers found"
     ]
-  }
+  },
+  "autoCompactWindow": 250000,
+  "env": {
+    "CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES": "1",
+    "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION": "false",
+    "CLAUDE_CODE_ENABLE_AWAY_SUMMARY": "0",
+    "CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS": "150000",
+    "CLAUDE_CODE_DISABLE_TERMINAL_TITLE": "1",
+    "CLAUDE_CODE_DISABLE_ADVISOR_TOOL": "1"
+  },
+  "bashOutputMaxChars": 15000
 }

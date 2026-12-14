@@ -68,6 +68,16 @@ d="$cwd"; [ -z "$d" ] && d="$ws_cwd"; [ -z "$d" ] && d="$PWD"
 if [ -n "$d" ] && [ -d "$d" ]; then
   branch=$(cd "$d" 2>/dev/null && { git symbolic-ref --short HEAD 2>/dev/null || git rev-parse --short HEAD 2>/dev/null; })
 fi
+# Worktree the session is in, so the panel shows at a glance which ticket a terminal is on
+# (owner 2026-12-11, host-tickets#3). worktree.name = a worktree session (EnterWorktree);
+# workspace.git_worktree = cwd inside any linked worktree; git fallback for older clients.
+wt=$(printf '%s' "$input" | jq -r '.worktree.name // .workspace.git_worktree // empty' 2>/dev/null)
+if [ -z "$wt" ] && [ -n "$d" ] && [ -d "$d" ]; then
+  wt=$(cd "$d" 2>/dev/null && gd=$(git rev-parse --absolute-git-dir 2>/dev/null) \
+       && cd_=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) \
+       && [ -n "$gd" ] && [ "$gd" != "$cd_" ] && basename "$(git rev-parse --show-toplevel 2>/dev/null)")
+fi
+[ -n "$wt" ] && proj="$proj⎇$wt"
 [ -n "$branch" ] && proj="$proj:$branch"
 
 round() { # -> ROUND_OUT integer, or empty if not numeric
