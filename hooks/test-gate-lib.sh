@@ -153,6 +153,7 @@ tg_candidate_tests() {
 tg__segment_is_test() {
   local depth=0 t
   while [ $# -gt 0 ] && [ $depth -lt 8 ]; do
+    TG__RUNNER_AT=$#
     t="$1"
     # strip leading subshell parens / redirects
     t="${t#\(}"
@@ -258,6 +259,44 @@ tg__segment_is_test() {
           exec|php) shift 2 ;;
           *) return 1 ;;
         esac
+        depth=$((depth+1)); continue ;;
+      docker|docker-compose|podman)
+        # `docker run|exec [opts] IMAGE|CONTAINER cmd ...` and
+        # `docker compose [-f F] run|exec [opts] SERVICE cmd ...` — the shape
+        # projects with no host PHP use (billing: phpunit in a throwaway
+        # container from the app image). Unrecognised, so a green suite
+        # recorded NOTHING and the plan commit was blocked (2026-12-14).
+        # Exit status passes through run/exec. Detached runs (-d) return at
+        # once with 0, so they never count. An option shape not listed here
+        # fails soft: the run is simply not recorded.
+        shift
+        if [ "$base" = "docker-compose" ] || { [ "$base" = "docker" ] && [ "${1:-}" = "compose" ]; }; then
+          [ "${1:-}" = "compose" ] && shift
+          while [ $# -gt 0 ]; do
+            case "$1" in
+              -f|--file|-p|--project-name|--profile|--project-directory|--env-file|--ansi|--progress|--parallel) shift 2 ;;
+              -*) shift ;;
+              *) break ;;
+            esac
+          done
+        fi
+        case "${1:-}" in run|exec) shift ;; *) return 1 ;; esac
+        while [ $# -gt 0 ]; do
+          [[ "$1" =~ ^-[A-Za-z]*d[A-Za-z]*$ ]] && return 1
+          case "$1" in
+            --detach|--detach=true) return 1 ;;
+            -u|--user|-w|--workdir|-v|--volume|-e|--env|--env-file|--name|--network|--net|\
+            --entrypoint|--mount|-p|--publish|-l|--label|--platform|--pull|-h|--hostname|\
+            --add-host|--cap-add|--cap-drop|--device|--dns|--gpus|--cpus|-m|--memory|\
+            --shm-size|--tmpfs|--ulimit|--security-opt|--volumes-from|--link|--ipc|--pid|\
+            --runtime|--restart|--log-driver|--log-opt|--stop-signal|--cidfile|\
+            --detach-keys|--index|-c|--cpu-shares)
+              shift 2 ;;
+            -*) shift ;;
+            *) break ;;
+          esac
+        done
+        [ $# -gt 0 ] && shift   # the IMAGE / CONTAINER / SERVICE
         depth=$((depth+1)); continue ;;
       *) return 1 ;;
     esac
@@ -436,12 +475,30 @@ tg__norm_path() { # <root> <basedir> <token>
 
 tg__unquote() { local t="$1"; t="${t%\"}"; t="${t#\"}"; t="${t%\'}"; t="${t#\'}"; printf '%s' "$t"; }
 
+# Tokens of a runner segment from the runner word on, one per line. Wrapper
+# and prefix words before it (env assignments, `timeout 590`, `php`, `docker
+# run -w /var/www/html -v a:b IMAGE`) are never test targets: billing has a
+# `docker/` directory, so the word `docker` read as a directory argument and
+# a full-suite `docker run … phpunit` was scoped "targeted" (2026-12-14).
+tg__runner_tokens() { # <segment>
+  local -a toks
+  set -f
+  # shellcheck disable=SC2206
+  toks=($1)
+  set +f
+  TG__RUNNER_AT=""
+  if tg__segment_is_test "${toks[@]}" >/dev/null && [ -n "$TG__RUNNER_AT" ]; then
+    toks=("${toks[@]:$(( ${#toks[@]} - TG__RUNNER_AT ))}")
+  fi
+  [ ${#toks[@]} -gt 0 ] && printf '%s\n' "${toks[@]}"
+}
+
 # Classify one runner segment: echoes "broad" or "targeted". Broad = no
 # filter/grep, no test-file, glob or directory argument (a suite-wide run).
 tg_segment_scope() { # <root> <basedir> <segment>
   local root="$1" base="$2" tok p
   # shellcheck disable=SC2086
-  for tok in $(set -f; printf '%s\n' $3); do
+  for tok in $(tg__runner_tokens "$3"); do
     tok=$(tg__unquote "$tok")
     case "$tok" in
       --filter|--filter=*|--grep|--grep=*|-g) echo targeted; return ;;
@@ -472,7 +529,7 @@ tg_run_covers() { # <root> <cmd> <candidate>
     [ "$(tg_segment_scope "$root" "$base" "$seg")" = "broad" ] && return 0
     next=""
     # shellcheck disable=SC2086
-    for tok in $(set -f; printf '%s\n' $seg); do
+    for tok in $(tg__runner_tokens "$seg"); do
       tok=$(tg__unquote "$tok")
       if [ "$next" = "kexpr" ]; then
         # pytest -k: boolean expr of substrings; any non-keyword word that is

@@ -74,6 +74,45 @@ fam ""     "uv sync is not a test run"         "uv sync"
 fam ""     "python script is not a test run"   "python scripts/build.py"
 fam ""     "grep for pytest is not a run"      "grep -rn pytest pyproject.toml"
 
+# --- container runners: docker / compose / podman (2026-12-14, billing) -------
+# Projects with no host PHP run phpunit in a throwaway container from the app
+# image (billing .claude/testing.md). Unrecognised, so a green suite recorded
+# NOTHING and the gate blocked the plan commit. Exit status passes through
+# `docker run` / `exec` / `compose run|exec`; detached runs must not count.
+BILLING_RUN='docker run --rm -u "$(id -u):$(id -g)" -w /var/www/html -v /home/x/billing-books:/var/www/html billing-billing-fpm vendor/bin/phpunit'
+fam "unit" "docker run throwaway container (billing full suite)" "$BILLING_RUN"
+fam "unit" "docker run targeted test file" "$BILLING_RUN tests/Unit/Books/Import/OpeningBalanceImporterTest.php"
+fam "unit" "timeout wrapping docker run"   "timeout 590 $BILLING_RUN"
+fam "unit" "docker exec into a container"  "docker exec -w /var/www/html -e APP_ENV=test billing-fpm vendor/bin/phpunit --filter Foo"
+fam "unit" "docker exec --user=X form"     "docker exec --user=1000 -it app php vendor/bin/phpunit"
+fam "unit" "docker compose exec -T"        "docker compose exec -T web vendor/bin/phpunit"
+fam "unit" "docker compose -f FILE run"    "docker compose -f docker-compose.test.yml run --rm app pytest -q"
+fam "unit" "docker-compose run"            "docker-compose run --rm --no-deps app vendor/bin/phpunit"
+fam "unit" "podman run"                    "podman run --rm -v .:/app -w /app img npx vitest run"
+fam ""     "docker run -d is detached: exit status is not the tests'" "docker run -d --rm img vendor/bin/phpunit"
+fam ""     "docker run --detach"           "docker run --rm --detach img vendor/bin/phpunit"
+fam ""     "docker run -itd cluster"       "docker run -itd img vendor/bin/phpunit"
+fam ""     "docker exec -d"                "docker exec -d app vendor/bin/phpunit"
+fam ""     "docker build is not a run"     "docker build -t phpunit ."
+fam ""     "docker logs of a container named phpunit" "docker logs phpunit"
+fam ""     "image named phpunit, no command" "docker run --rm phpunit"
+fam ""     "phpunit as an argument, not the command" "docker run --rm img echo phpunit"
+fam ""     "docker ps grep"                "docker ps | grep phpunit"
+
+scope() { # scope <expected> <desc> <segment>
+  local got; got=$(tg_segment_scope "$SCOPE_ROOT" "" "$3")
+  if [ "$got" = "$1" ]; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); echo "FAIL (scope: $2): expected [$1] got [$got]"; fi
+}
+# The root has `docker/` and `php/` dirs (billing has docker/nginx): wrapper
+# words before the runner must never read as a directory target.
+SCOPE_ROOT=$(mktemp -d); mkdir -p "$SCOPE_ROOT/tests/Unit" "$SCOPE_ROOT/docker" "$SCOPE_ROOT/php"
+scope broad    "docker run full suite is broad"        "$BILLING_RUN"
+scope broad    "php wrapper word is not a dir target"  "XDEBUG_MODE=off php vendor/bin/phpunit"
+scope targeted "dir after the runner still targets"    "php vendor/bin/phpunit tests/Unit"
+scope targeted "docker run with a test file is targeted" "$BILLING_RUN tests/Unit/FooTest.php"
+scope targeted "docker run with a test dir is targeted"  "$BILLING_RUN tests/Unit"
+rm -rf "$SCOPE_ROOT"
+
 kind() { # kind <expected> <desc> <fn> <arg>
   local got; got=$("$3" "$4")
   if [ "$got" = "$1" ]; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); echo "FAIL ($2): expected [$1] got [$got]"; fi
