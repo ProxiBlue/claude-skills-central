@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 """Ollama GPU watchdog (host cron, every 2 min).
 
+RETIRED 2026-12-07: a second GPU (GTX 1070) went in. Ollama is pinned to it alone
+(ollama.service.d/40-gpu.conf) and voice-local to the 1660 Ti (compose device_ids),
+so the two no longer fight over one card. The cron line is commented out. Kept in
+case the host goes back to one shared card. If it is revived, gpu_free_mib() must
+read only Ollama's card (`nvidia-smi -i <uuid>`), not the max across all cards.
+
 Ollama decides GPU vs CPU placement once, when it loads a model. If the GPU is
 busy at that moment (the voice-local TTS service holds ~4 GB of the 6 GB 1660 Ti
 while it voices a video), the model lands in system RAM and STAYS there for as

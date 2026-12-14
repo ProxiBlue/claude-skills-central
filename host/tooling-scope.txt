@@ -16,3 +16,4 @@ ntotankM1
 pdftovec python
 ihop drupal
 ahhgg node
+help-radar python

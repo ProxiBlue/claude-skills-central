@@ -20,11 +20,17 @@
 # that crashes, the off-site backups are permanently unrecoverable.
 #
 # Exit non-zero on real failure so the monitor dispatcher alerts.
+#
+# Env overrides reuse this for other datasets (books-offsite.sh); unset = the
+# Graphiti values: OFFSITE_CFG, OFFSITE_PASSPHRASE_FILE, BACKUP_DIR,
+# DUMP_GLOB (local dumps to push), ENC_GLOB (remote ciphertext to keep/prune).
 
 set -u
-CFG="$HOME/.config/graphiti-offsite.env"
-PF="$HOME/.config/graphiti-offsite-passphrase"
+CFG="${OFFSITE_CFG:-$HOME/.config/graphiti-offsite.env}"
+PF="${OFFSITE_PASSPHRASE_FILE:-$HOME/.config/graphiti-offsite-passphrase}"
 BACKUP_DIR="${BACKUP_DIR:-$HOME/backups/graphiti}"
+DUMP_GLOB="${DUMP_GLOB:-graphiti-*.dump}"
+ENC_GLOB="${ENC_GLOB:-*.dump.enc}"
 RCLONE="${RCLONE:-$HOME/.local/bin/rclone}"
 command -v "$RCLONE" >/dev/null 2>&1 || RCLONE=rclone
 
@@ -37,7 +43,8 @@ log() { printf '[%s] %s\n' "$(date '+%F %T')" "$*"; }
 [ -f "$PF" ] || { log "ERROR: passphrase $PF missing — cannot encrypt"; exit 2; }
 RETENTION="${OFFSITE_RETENTION:-14}"
 
-DUMP=$(ls -t "$BACKUP_DIR"/graphiti-*.dump 2>/dev/null | head -1)
+# shellcheck disable=SC2086
+DUMP=$(ls -t "$BACKUP_DIR"/$DUMP_GLOB 2>/dev/null | head -1)
 [ -n "$DUMP" ] || { log "ERROR: no dump to push in $BACKUP_DIR"; exit 2; }
 
 ENC="$DUMP.enc"
@@ -53,11 +60,11 @@ fi
 log "pushed $(basename "$ENC")"
 
 # prune remote: keep newest N .enc
-REMOTE_OLD=$("$RCLONE" lsf "$RCLONE_REMOTE/" --include '*.dump.enc' 2>/dev/null | sort | head -n -"$RETENTION")
+REMOTE_OLD=$("$RCLONE" lsf "$RCLONE_REMOTE/" --include "$ENC_GLOB" 2>/dev/null | sort | head -n -"$RETENTION")
 for f in $REMOTE_OLD; do "$RCLONE" deletefile "$RCLONE_REMOTE/$f" 2>/dev/null && log "pruned remote $f"; done
 # prune local .enc (the plaintext .dump keep policy is the dump script's job)
-find "$BACKUP_DIR" -name 'graphiti-*.dump.enc' -mtime +2 -delete 2>/dev/null
+find "$BACKUP_DIR" -name "$DUMP_GLOB.enc" -mtime +2 -delete 2>/dev/null
 
 # verify the pushed file is actually there and non-zero
 SZ=$("$RCLONE" size "$RCLONE_REMOTE/" --json 2>/dev/null | grep -oE '"bytes":[0-9]+' | head -1 | cut -d: -f2)
-log "offsite OK — remote holds $("$RCLONE" lsf "$RCLONE_REMOTE/" --include '*.dump.enc' 2>/dev/null | wc -l) encrypted dump(s), ${SZ:-?} bytes total"
+log "offsite OK — remote holds $("$RCLONE" lsf "$RCLONE_REMOTE/" --include "$ENC_GLOB" 2>/dev/null | wc -l) encrypted dump(s), ${SZ:-?} bytes total"

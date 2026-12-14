@@ -95,7 +95,10 @@ Below is the changelog delta for new claude-code releases. Summarize ONLY entrie
 CHANGELOG DELTA ($LAST -> $CUR):
 $DELTA
 PEOF
-IMPACT=$(timeout 120 "$CLAUDE_BIN" -p "$(cat "$IMPACT_PROMPT")" --model haiku --output-format text 2>/dev/null)
+# Free first (slowlane), headless claude when it is busy, down or fails.
+. "$(dirname "$0")/slowlane-first.sh"
+IMPACT=$(slowlane_summary "$IMPACT_PROMPT" "harness release impact" 420) || IMPACT=""
+[ -z "$IMPACT" ] && IMPACT=$(timeout 120 "$CLAUDE_BIN" -p "$(cat "$IMPACT_PROMPT")" --model haiku --output-format text 2>/dev/null)
 rm -f "$IMPACT_PROMPT"
 [ -z "$IMPACT" ] && IMPACT="(impact summary unavailable — headless claude failed; read the delta manually)"
 

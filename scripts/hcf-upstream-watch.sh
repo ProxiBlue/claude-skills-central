@@ -155,7 +155,10 @@ $(printf '%s\n' "$LOCAL_CL" | head -60)
 UPSTREAM CHANGELOG (mirror $MIRROR_VER -> upstream $UP_VER):
 $(printf '%s\n' "$DELTA" | head -250)
 PEOF
-IMPACT=$(timeout 180 "$CLAUDE_BIN" -p "$(cat "$PROMPT")" --model sonnet --output-format text 2>/dev/null)
+# Free first (slowlane), headless claude when it is busy, down or fails.
+. "$(dirname "$0")/slowlane-first.sh"
+IMPACT=$(slowlane_summary "$PROMPT" "hcf upstream impact" 420) || IMPACT=""
+[ -z "$IMPACT" ] && IMPACT=$(timeout 180 "$CLAUDE_BIN" -p "$(cat "$PROMPT")" --model sonnet --output-format text 2>/dev/null)
 [ -z "$IMPACT" ] && IMPACT="(impact summary unavailable — headless claude failed; read the changelog below)"
 
 BODY="$WORK/body"

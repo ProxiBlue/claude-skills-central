@@ -48,15 +48,23 @@ reg 104 host-workspace
 ok "host duplicate"                   "$(h "$T/home/workspace")" "host-workspace-2"
 ok "never host-ops-2"                 "$(h "$T/home/workspace/shop")" "host-shop-dev"
 
-# Second account (scripts/claude-pro, Lucas 2026-12-07): prefix swaps "host", never host-ops.
+# Second account (scripts/claude-pro, Lucas 2026-12-07): prefix swaps "host"; its role is
+# pro-claude, the research desk (Lucas 2026-12-08), never host-ops.
 rm -f "$REG"/*.json
 p() { CLAUDE_SESSION_NAME_PREFIX=pro h "$@"; }
-ok "pro never claims host-ops"        "$(p "$T/home/workspace")" "pro-workspace"
+ok "pro claims pro-claude"            "$(p "$T/home/workspace")" "pro-claude"
+ok "pro in a project claims"          "$(p "$T/home/workspace/shop")" "pro-claude"
+ok "pro in ~ never claims"            "$(p "$T/home")" "pro-home"
+reg 106 pro-claude
+ok "pro, desk taken: never host-ops"  "$(p "$T/home/workspace")" "pro-workspace"
 ok "pro in a ddev project"            "$(p "$T/home/workspace/shop")" "pro-shop-dev"
-ok "pro in ~"                         "$(p "$T/home")" "pro-home"
+ok "never pro-claude-2"               "$(p "$T/home/workspace/notes")" "pro-notes"
 reg 105 pro-workspace
 ok "pro duplicate"                    "$(p "$T/home/workspace")" "pro-workspace-2"
 ok "host still claims beside pro"     "$(h "$T/home/workspace")" "host-ops"
+rm "$REG/106.json"; reg 107 host-ops
+ok "host never takes pro-claude"      "$(h "$T/home/workspace/shop")" "host-shop-dev"
+ok "other prefix has no role"         "$(CLAUDE_SESSION_NAME_PREFIX=lab h "$T/home/workspace")" "lab-workspace"
 ok "container ignores prefix"         "$(CLAUDE_SESSION_NAME_PREFIX=pro c lcd)" "lcd"
 ok "empty prefix = host"              "$(CLAUDE_SESSION_NAME_PREFIX= h "$T/home")" "host-home"
 rm -f "$REG"/*.json

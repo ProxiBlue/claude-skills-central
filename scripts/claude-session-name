@@ -18,10 +18,12 @@ Name:
                          .ddev/config.yaml name, else the git top-level, else the directory)
   already live           <name>-2, <name>-3, ... (first free)
 
-CLAUDE_SESSION_NAME_PREFIX (default "host") swaps the "host" in every host name above, and any
-prefix other than "host" never gets "host-ops". scripts/claude-pro sets "pro" (Lucas 2026-12-07:
-second account, Pro plan), so its sessions show as pro-workspace, pro-<project>, pro-home and the
-always-on host-ops role stays on the main account.
+CLAUDE_SESSION_NAME_PREFIX (default "host") swaps the "host" in every host name above. Each prefix
+has its own always-on role name (ROLES): "host" -> "host-ops", "pro" -> "pro-claude"; any other
+prefix has none. scripts/claude-pro sets "pro" (Lucas 2026-12-07: second account, Pro plan), so its
+first session outside ~ is "pro-claude" (Lucas 2026-12-08: the fleet's research desk, see
+rules/reference/pro-offload.md) and the rest are pro-workspace, pro-<project>, pro-home. A Pro
+session never takes host-ops and a main-account session never takes pro-claude.
 
 Prints nothing, so the launcher leaves Claude's own behaviour, when the launch names itself
 (-n/--name) or is not an interactive session (-p/--print, -h, -v, a subcommand such as
@@ -49,6 +51,10 @@ SUBCOMMANDS = {
     "ultrareview", "update", "upgrade",
 }
 HOST_OPS = "host-ops"
+PRO_DESK = "pro-claude"
+# The always-on role name for each name prefix (claimed at launch here, and on the next prompt by
+# hooks/host-ops-claim.py when the holder has exited).
+ROLES = {"host": HOST_OPS, "pro": PRO_DESK}
 NO_NAME_FLAGS = {"-p", "--print", "-n", "--name", "-h", "--help", "-v", "--version"}
 # Options whose next argument is a value, so that value is never read as a subcommand.
 VALUE_OPTS = {
@@ -112,6 +118,10 @@ def git_top(d):
         return None
 
 
+def name_prefix():
+    return slug(os.environ.get("CLAUDE_SESSION_NAME_PREFIX") or "host") or "host"
+
+
 def base_name(taken):
     project = os.environ.get("DDEV_PROJECT") or os.environ.get("DDEV_SITENAME")
     # /.dockerenv only: a host shell can inherit IS_DDEV_PROJECT/DDEV_PROJECT from `ddev exec-host`.
@@ -120,12 +130,13 @@ def base_name(taken):
         return slug(project) or "container"
     cwd = os.environ.get("CLAUDE_SESSION_NAME_CWD") or os.getcwd()
     home = os.environ.get("CLAUDE_SESSION_NAME_HOME") or os.path.expanduser("~")
-    prefix = slug(os.environ.get("CLAUDE_SESSION_NAME_PREFIX") or "host") or "host"
+    prefix = name_prefix()
     norm = os.path.realpath(cwd)
     if norm == os.path.realpath(home):
         return prefix + "-home"  # outside the lock zone (Lucas 2026-11-27: "not ~")
-    if not in_container and prefix == "host" and HOST_OPS not in taken:
-        return HOST_OPS
+    role = ROLES.get(prefix)
+    if not in_container and role and role not in taken:
+        return role
     if norm == os.path.realpath(os.path.join(home, "workspace")):
         return prefix + "-workspace"
     part = ddev_name(norm) or git_top(norm) or os.path.basename(norm)

@@ -18,9 +18,11 @@
 # caches). mcpServers is re-synced from ~/.claude.json on every launch, so add MCP servers on the
 # main account. claude.ai connectors (Gmail, Xero, Docs...) and Remote Control belong to each account.
 #
-# Session names come from scripts/claude-session-name with CLAUDE_SESSION_NAME_PREFIX=pro
-# (pro-workspace, pro-<project>, pro-home). A Pro session never takes host-ops: neither at launch nor
-# through hooks/host-ops-claim.py.
+# Session names come from scripts/claude-session-name with CLAUDE_SESSION_NAME_PREFIX=pro. The first
+# live Pro session outside ~ is "pro-claude", the fleet's research desk (Lucas 2026-12-08: other
+# sessions offload text-heavy research and in-depth search to it, rules/reference/pro-offload.md);
+# hooks/host-ops-claim.py hands the name to the next Pro session if it exits. The rest are
+# pro-workspace, pro-<project>, pro-home. A Pro session never takes host-ops.
 #
 # First run: claude-pro, then /login with the Pro account. Installed as ~/.local/bin/claude-pro.
 # Setup is idempotent and never replaces a real file or dir in ~/.claude-pro (it warns instead).
