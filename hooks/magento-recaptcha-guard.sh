@@ -21,9 +21,25 @@
 #     reCAPTCHA, and core_config_data writes that delete or blank recaptcha_*.
 #   Database MCP tools: the same core_config_data writes.
 #
-# Setting a real type (recaptcha_v3 etc.), keys, score thresholds and
-# recaptcha_frontend/test_mode/token all pass. Tests pass reCAPTCHA with the
-# test-token pattern; they do not avoid it. See skills/recaptcha-env-parity.
+# Live parity (host-tickets #21, PPS #584): also blocks SWAPS that keep
+# reCAPTCHA on but move it away from the set-up the env had: a type_for form
+# changed to another type, a public/private key changed, or a key override
+# dropped while the form stays on (other keys would then apply). Baseline =
+# the file's git HEAD version: changing a value BACK to HEAD (restore) passes.
+# An untracked file has no baseline, so any key change there blocks.
+# Bash: config:set of a recaptcha key path always blocks (ask the owner).
+#
+# Admin exception (owner, 2026-12-15): admin is not client facing, so ADMIN
+# reCAPTCHA may be absent on local dev. In a local env file (env.php,
+# env.dev.php, env.local.php, env.ddev.php) recaptcha_backend forms may be
+# turned off or removed, keys included. In Bash, admin-only off commands pass
+# when run through ddev or inside a DDEV container (IS_DDEV_PROJECT=true).
+# Storefront, shared env files (uat/live/prod/test) and module disables stay
+# protected, and admin key/type SWAPS still block.
+#
+# Setting a real type on a form that had none, first keys, score thresholds
+# and recaptcha_frontend/test_mode/token all pass. Tests pass reCAPTCHA with
+# the test-token pattern; they do not avoid it. See skills/recaptcha-env-parity.
 #
 # Known gap: a path built from constants or concatenation in a data patch.
 # EnvFileParityTest is the backstop for anything that reaches the env files.
@@ -60,12 +76,17 @@ fi
 
 rcg_block() {
   {
-    echo "BLOCKED by magento-recaptcha-guard.sh: this would disable reCAPTCHA."
+    echo "BLOCKED by magento-recaptcha-guard.sh: this would disable reCAPTCHA or move it"
+    echo "away from the live set-up."
     echo ""
     echo "What tripped: $1"
     echo ""
     echo "reCAPTCHA stays on in every environment (LaptopLCDScreen #448: it was off in"
     echo "DDEV/UAT, a broken register form passed every test and hit live for ~5 days)."
+    echo "Swapping keys or types to get a test green is also blocked (host-tickets #21,"
+    echo "PPS #584: live keys copied to dev -> 'Invalid domain for site key', every dev"
+    echo "admin login broke). Restore the committed values (git HEAD) or ask the owner."
+    echo "Only exception: ADMIN reCAPTCHA may be absent on a local env file / in DDEV."
     echo ""
     echo "If a test cannot get past reCAPTCHA, do not turn it off. Use the test token:"
     echo "  recaptcha_frontend/test_mode/token in the non-live env files, the"
@@ -161,6 +182,38 @@ rcg_active() {
 
 rcg_keys() { cut -f1 | LC_ALL=C sort -u; }
 
+# Key/type swaps. Args: pre-flat post-flat base-flat files, local 0|1,
+# hasbase 0|1. Prints one reason per line.
+rcg_swaps() {
+  awk -F'\t' -v local="$4" -v hasbase="$5" '
+    function off(v) { return v=="b:null"||v=="s:"||v=="b:0"||v=="s:0"||v=="b:false"||v=="EMPTY" }
+    FILENAME==ARGV[1] { if ($1 != "") pre[$1]=$2; next }
+    FILENAME==ARGV[2] { if ($1 != "") { post[$1]=$2; inpost[$1]=1 }; next }
+    FILENAME==ARGV[3] { if ($1 != "") { base[$1]=$2; inbase[$1]=1 }; next }
+    END {
+      adminon = 0
+      for (p in post) if (p ~ /recaptcha_backend\/type_for\// && !off(post[p])) adminon = 1
+      for (p in pre) {
+        if (off(pre[p])) continue
+        isType = (p ~ /recaptcha_(frontend|backend)\/type_for\//)
+        isKey  = (p ~ /recaptcha_(frontend|backend)\/type_[a-z0-9_]+\/(public|private)_key$/)
+        if (!isType && !isKey) continue
+        nv = (p in inpost) ? post[p] : "ABSENT"
+        if (nv == pre[p]) continue
+        if (hasbase && (p in inbase) && nv == base[p]) continue
+        if (isType) {
+          if (nv == "ABSENT" || off(nv)) continue
+          print "type swap " p; continue
+        }
+        if (nv == "ABSENT" || off(nv)) {
+          if (local && p ~ /recaptcha_backend/ && !adminon) continue
+          print "key override dropped (other keys would apply) " p; continue
+        }
+        print "key swap " p
+      }
+    }' "$1" "$2" "$3" | LC_ALL=C sort -u
+}
+
 rcg_check_sql() {
   local sql="$1"
   printf '%s' "$sql" | grep -qiE 'core_config_data' || return 0
@@ -202,13 +255,32 @@ if [ "$TOOL" = "Edit" ] || [ "$TOOL" = "Write" ]; then
       PRE_FLAT=$(rcg_flatten < "$PRE_FILE")
       POST_FLAT=$(printf '%s\n' "$POST" | rcg_flatten)
 
+      LOCAL=0
+      case "$(basename "$FILE")" in env.php|env.dev.php|env.local.php|env.ddev.php) LOCAL=1 ;; esac
+      HASBASE=0; BASE_FLAT=""
+      FROOT=$(cd "$(dirname "$FILE")" 2>/dev/null && git rev-parse --show-toplevel 2>/dev/null)
+      if [ -n "$FROOT" ]; then
+        REL="${FILE#"$FROOT"/}"
+        if BASE_TXT=$(git -C "$FROOT" show "HEAD:$REL" 2>/dev/null); then
+          HASBASE=1
+          BASE_FLAT=$(printf '%s\n' "$BASE_TXT" | rcg_flatten)
+        fi
+      fi
+
       NEWLY_OFF=$(LC_ALL=C comm -13 \
         <(printf '%s\n' "$PRE_FLAT" | rcg_disabled) \
         <(printf '%s\n' "$POST_FLAT" | rcg_disabled) | grep -v '^$')
       REMOVED=$(LC_ALL=C comm -23 \
         <(printf '%s\n' "$PRE_FLAT" | rcg_active) \
         <(printf '%s\n' "$POST_FLAT" | rcg_keys) | grep -v '^$')
+      if [ "$LOCAL" = 1 ]; then
+        NEWLY_OFF=$(printf '%s\n' "$NEWLY_OFF" | grep -v 'recaptcha_backend' | grep -v '^$')
+        REMOVED=$(printf '%s\n' "$REMOVED" | grep -v 'recaptcha_backend' | grep -v '^$')
+      fi
+      SWAPS=$(rcg_swaps <(printf '%s\n' "$PRE_FLAT") <(printf '%s\n' "$POST_FLAT") \
+        <(printf '%s\n' "$BASE_FLAT") "$LOCAL" "$HASBASE" | grep -v '^$')
 
+      [ -n "$SWAPS" ] && rcg_block "$(basename "$FILE"): $(printf '%s' "$SWAPS" | tr '\n' ';')"
       [ -n "$NEWLY_OFF" ] && rcg_block "$(basename "$FILE") disables: $(printf '%s' "$NEWLY_OFF" | tr '\n' ' ')"
       [ -n "$REMOVED" ] && rcg_block "$(basename "$FILE") removes: $(printf '%s' "$REMOVED" | tr '\n' ' ')"
       exit 0
@@ -246,7 +318,7 @@ CMD=$(printf '%s' "$INPUT" | jq -r '.tool_input.command // .command // ""' 2>/de
 # Command-position walk, same approach as magento-config-dump-guard.sh: only a
 # real magento invocation counts, so `grep "config:delete" docs/` passes.
 rcg__segment_magento_args() {
-  local depth=0 t base
+  local depth=0 t base viaddev=0
   while [ $# -gt 0 ] && [ $depth -lt 8 ]; do
     t="$1"; t="${t#\(}"
     [ -z "$t" ] && { shift; continue; }
@@ -254,12 +326,13 @@ rcg__segment_magento_args() {
     base="${t##*/}"
     case "$base" in
       magento|n98-magerun2|n98-magerun2.phar|magerun2|magerun)
-        shift; printf '%s\n' "$*"; return 0 ;;
+        shift; printf '%s %s\n' "$viaddev" "$*"; return 0 ;;
       php|sudo|time|nice|env|exec|xargs)
         shift
         while [ $# -gt 0 ]; do case "$1" in -*) shift ;; *) break ;; esac; done
         depth=$((depth+1)); continue ;;
       ddev)
+        viaddev=1
         case "${2:-}" in
           exec|php) shift 2 ;;
           magento|magerun|magerun2) shift ;;
@@ -286,7 +359,7 @@ rcg_is_off() {
 }
 
 rcg_check_magento() {
-  local args="$1" sub t v found=0 want_value=0
+  local args="$1" islocal="${2:-0}" sub t u v found=0 want_value=0 path=""
   set -f
   # shellcheck disable=SC2086
   set -- $args
@@ -294,14 +367,20 @@ rcg_check_magento() {
   sub="${1:-}"
   case "$sub" in
     security:recaptcha:disable-for-user-*)
-      rcg_block "$sub turns off admin reCAPTCHA" ;;
+      [ "$islocal" = 1 ] && return 0
+      rcg_block "$sub turns off admin reCAPTCHA (outside DDEV)" ;;
     module:disable)
       case "$args" in *Magento_ReCaptcha*) rcg_block "module:disable of a Magento_ReCaptcha module" ;; esac
       return 0 ;;
     config:delete|config:store:delete)
-      case "$args" in
-        *recaptcha_frontend*|*recaptcha_backend*) rcg_block "$sub of a recaptcha_* path" ;;
-      esac
+      shift
+      for t in "$@"; do
+        u=$(rcg_unquote "$t")
+        case "$u" in
+          recaptcha_backend/type_for/*) [ "$islocal" = 1 ] || rcg_block "$sub of a recaptcha_* path" ;;
+          *recaptcha_frontend*|*recaptcha_backend*) rcg_block "$sub of a recaptcha_* path" ;;
+        esac
+      done
       return 0 ;;
     config:set|config:store:set)
       shift
@@ -312,11 +391,16 @@ rcg_check_magento() {
             *) found=2; v="$t"; break ;;
           esac
         fi
-        case "$(rcg_unquote "$t")" in
-          recaptcha_frontend/type_for/*|recaptcha_backend/type_for/*) found=1; want_value=1 ;;
+        u=$(rcg_unquote "$t")
+        case "$u" in
+          recaptcha_frontend/type_for/*|recaptcha_backend/type_for/*) found=1; want_value=1; path="$u" ;;
+          recaptcha_frontend/type_*/public_key|recaptcha_frontend/type_*/private_key|\
+          recaptcha_backend/type_*/public_key|recaptcha_backend/type_*/private_key)
+            rcg_block "$sub of reCAPTCHA key $u (key swap; restore committed values or ask the owner)" ;;
         esac
       done
       [ "$found" = 0 ] && return 0
+      case "$path" in recaptcha_backend/*) [ "$islocal" = 1 ] && return 0 ;; esac
       if [ "$found" = 1 ] || rcg_is_off "$v"; then
         rcg_block "$sub would blank a recaptcha type_for path"
       fi
@@ -328,7 +412,10 @@ rcg_check_magento() {
 while IFS= read -r SEG; do
   [ -n "$SEG" ] || continue
   ARGS=$( set -f; set -- $SEG; rcg__segment_magento_args "$@" )
-  [ -n "$ARGS" ] && rcg_check_magento "$ARGS"
+  [ -n "$ARGS" ] || continue
+  ISLOCAL="${ARGS%% *}"; ARGS="${ARGS#* }"
+  [ "${IS_DDEV_PROJECT:-}" = "true" ] && ISLOCAL=1
+  rcg_check_magento "$ARGS" "$ISLOCAL"
 done <<EOF
 $(printf '%s\n' "$CMD" | sed -E 's/(\|\|)|(&&)|;|\||\$\(/\n/g')
 EOF
@@ -342,7 +429,8 @@ fi
 if printf '%s' "$CMD" | grep -qE 'recaptcha_(frontend|backend)|type_for' \
   && printf '%s' "$CMD" | grep -qE 'app/etc/(env[^[:space:]/]*|config)\.php'; then
   P='app/etc/(env[^[:space:]/]*|config)\.php'
-  if printf '%s' "$CMD" | grep -qE ">[[:space:]]*[^|;&]*$P|(^|[[:space:]])tee([[:space:]]+-[a-zA-Z]+)*[[:space:]]+[^|;&]*$P|sed[[:space:]]+[^|&]*-i[^|&]*$P|perl[[:space:]]+-[a-zA-Z]*i[^|;&]*$P|file_put_contents"; then
+  # `->` and `=>` are PHP, not redirects (host-tickets #21 false positive).
+  if printf '%s' "$CMD" | grep -qE "(^|[^-=])>[[:space:]]*[^|;&]*$P|(^|[[:space:]])tee([[:space:]]+-[a-zA-Z]+)*[[:space:]]+[^|;&]*$P|sed[[:space:]]+[^|&]*-i[^|&]*$P|perl[[:space:]]+-[a-zA-Z]*i[^|;&]*$P|file_put_contents"; then
     rcg_block "shell write to an env file that touches reCAPTCHA config; use Edit so the change can be checked"
   fi
 fi

@@ -3,6 +3,8 @@
 # Run: bash magento-recaptcha-guard.test.sh   (exit 0 = all green)
 
 HOOK="$(cd "$(dirname "$0")" && pwd)/magento-recaptcha-guard.sh"
+# Tests choose the DDEV signal themselves (host-tickets #21 admin exception).
+unset IS_DDEV_PROJECT
 PASS=0; FAIL=0
 
 check() {
@@ -54,7 +56,7 @@ edit 2 "remove a form"         "$ENV" "'customer_login' => 'recaptcha_v3',
 edit 2 "empty type_for"        "$ENV" "'customer_login' => 'recaptcha_v3',
                     'customer_create' => 'recaptcha_v3'" ""
 edit 0 "unrelated edit"        "$ENV" "https://x/" "https://y/"
-edit 0 "change type stays on"  "$ENV" "'customer_login' => 'recaptcha_v3'" "'customer_login' => 'invisible'"
+edit 2 "type swap stays on (live parity)" "$ENV" "'customer_login' => 'recaptcha_v3'" "'customer_login' => 'invisible'"
 edit 0 "keys and threshold"    "$ENV" "'score_threshold' => '0'" "'score_threshold' => '0.5'"
 edit 0 "add test token" "$ENV" "'type_recaptcha_v3' => [" "'test_mode' => [ 'token' => 'abc' ],
                 'type_recaptcha_v3' => ["
@@ -113,7 +115,7 @@ b 2 "core disable forgot"   "bin/magento security:recaptcha:disable-for-user-for
 b 2 "module:disable"        "bin/magento module:disable Magento_ReCaptchaCustomer"
 b 0 "config:set v3"         "bin/magento config:set recaptcha_frontend/type_for/contact recaptcha_v3"
 b 0 "config:set v3 quoted"  "bin/magento config:set recaptcha_frontend/type_for/contact 'recaptcha_v3' --lock-env"
-b 0 "config:set key"        "bin/magento config:set recaptcha_frontend/type_recaptcha_v3/public_key abc"
+b 2 "config:set key swap"   "bin/magento config:set recaptcha_frontend/type_recaptcha_v3/public_key abc"
 b 0 "config:set unrelated"  "bin/magento config:set web/x/y ''"
 b 0 "config:show"           "bin/magento config:show recaptcha_frontend/type_for"
 b 0 "module:disable other"  "bin/magento module:disable Magento_TwoFactorAuth"
@@ -141,6 +143,78 @@ b 0 "sed -i env other" "sed -i 's/foo/bar/' app/etc/env.dev.php"
 b 0 "cp env files"   "cp app/etc/env.dev.php app/etc/env.php"
 b 0 "grep to tmp"    "grep recaptcha_frontend app/etc/env.php > /tmp/x"
 b 0 "php -r read"    "php -r '\$c=include \"app/etc/env.php\"; print_r(\$c[\"system\"][\"default\"][\"recaptcha_frontend\"]);'"
+
+# --- host-tickets #21: key/type swaps, admin-local exception (PPS #584) -----
+# Committed baseline = git HEAD. Local env files: env.php, env.dev.php,
+# env.local.php, env.ddev.php. Everything else (uat/live/prod/test) is shared.
+LOC="$TMP/app/etc/env.php"
+cat > "$LOC" <<'PHP'
+<?php
+return ['system' => ['default' => [
+    'recaptcha_frontend' => [
+        'type_for' => ['customer_login' => 'recaptcha_v3'],
+        'type_recaptcha_v3' => ['public_key' => 'FRONT_PUB', 'private_key' => 'FRONT_PRIV']
+    ],
+    'recaptcha_backend' => [
+        'type_for' => ['user_login' => 'recaptcha_v3'],
+        'type_recaptcha_v3' => ['public_key' => 'DEV_PUB', 'private_key' => 'DEV_PRIV']
+    ]
+]]];
+PHP
+git -C "$TMP" add app/etc/env.php
+git -C "$TMP" -c user.name=t -c user.email=t@t commit -qm baseline
+edit 2 "storefront type swap"           "$LOC" "'customer_login' => 'recaptcha_v3'" "'customer_login' => 'invisible'"
+edit 2 "storefront key swap"            "$LOC" "'FRONT_PUB'" "'LIVE_FRONT_PUB'"
+edit 2 "incident: live keys into dev"   "$LOC" "'public_key' => 'DEV_PUB', 'private_key' => 'DEV_PRIV'" "'public_key' => 'LIVE_PUB', 'private_key' => 'LIVE_PRIV'"
+edit 2 "proposal 2: admin reuses storefront key" "$LOC" "'DEV_PUB'" "'FRONT_PUB'"
+edit 2 "proposal 1: drop admin key override, type on" "$LOC" ",
+        'type_recaptcha_v3' => ['public_key' => 'DEV_PUB', 'private_key' => 'DEV_PRIV']
+    ]" "
+    ]"
+edit 2 "admin type swap"                "$LOC" "'user_login' => 'recaptcha_v3'" "'user_login' => 'recaptcha'"
+edit 0 "admin absent on local (exception)" "$LOC" "'user_login' => 'recaptcha_v3'" "'user_login' => null"
+write 0 "admin block removed on local"  "$LOC" "<?php
+return ['system' => ['default' => [
+    'recaptcha_frontend' => [
+        'type_for' => ['customer_login' => 'recaptcha_v3'],
+        'type_recaptcha_v3' => ['public_key' => 'FRONT_PUB', 'private_key' => 'FRONT_PRIV']
+    ]
+]]];"
+write 2 "storefront still protected on local" "$LOC" "<?php
+return ['system' => ['default' => [
+    'recaptcha_backend' => ['type_for' => ['user_login' => null]]
+]]];"
+# Restore: working tree holds the bad live keys, HEAD holds dev keys.
+sed -i "s/DEV_PUB/LIVE_PUB/; s/DEV_PRIV/LIVE_PRIV/" "$LOC"
+edit 0 "restore prior dev keys (back to HEAD)" "$LOC" "'public_key' => 'LIVE_PUB', 'private_key' => 'LIVE_PRIV'" "'public_key' => 'DEV_PUB', 'private_key' => 'DEV_PRIV'"
+edit 2 "swap to a third key, not HEAD"  "$LOC" "'LIVE_PUB'" "'OTHER_PUB'"
+git -C "$TMP" checkout -q -- app/etc/env.php
+# Untracked file: no baseline, so any key change is a swap; adding first keys is fine.
+edit 0 "first keys into untracked file" "$ENV" "'score_threshold' => '0'" "'score_threshold' => '0', 'public_key' => 'K1'"
+UNT="$TMP/app/etc/env.local.php"
+printf '%s\n' "<?php return ['system'=>['default'=>['recaptcha_backend'=>['type_for'=>['user_login'=>'recaptcha_v3'],'type_recaptcha_v3'=>['public_key'=>'K1']]]]];" > "$UNT"
+edit 2 "key change in untracked file"   "$UNT" "'K1'" "'K2'"
+edit 0 "admin absent, untracked local"  "$UNT" "'user_login'=>'recaptcha_v3'" "'user_login'=>null"
+# Shared env (UAT) keeps admin protected.
+edit 2 "admin off on UAT still blocked" "$BAD" "'user_forgot_password' => 'recaptcha_v3'" "'user_forgot_password' => ''"
+
+# Bash: admin-only off is fine inside DDEV, storefront never.
+bd() { check "$1" "$2" "$(jq -n --arg c "$3" '{tool_name:"Bash", tool_input:{command:$c}}')"; }
+b 0 "ddev magento admin disable (local)" "ddev magento security:recaptcha:disable-for-user-login"
+b 0 "ddev magento admin type_for off"    "ddev magento config:set recaptcha_backend/type_for/user_login ''"
+b 2 "plain admin disable, not in DDEV"   "bin/magento security:recaptcha:disable-for-user-login"
+export IS_DDEV_PROJECT=true
+b 0 "in-container admin disable"         "bin/magento security:recaptcha:disable-for-user-login"
+b 2 "in-container storefront off"        "bin/magento config:set recaptcha_frontend/type_for/contact ''"
+b 2 "in-container admin key swap"        "bin/magento config:set recaptcha_backend/type_recaptcha_v3/private_key x"
+b 2 "in-container admin module off"      "bin/magento module:disable Magento_ReCaptchaUser"
+unset IS_DDEV_PROJECT
+
+# Side bug: read-only php -r probes are not shell writes.
+b 0 "php -r arrow read"     "php -r '\$r = new Reader(); echo \$r->load(\"app/etc/env.php\")[\"system\"][\"default\"][\"recaptcha_backend\"][\"type_for\"][\"user_login\"];'"
+b 0 "php -r fat-arrow read" "php -r 'array_map(fn(\$v) => print_r((include \"app/etc/env.php\")[\"system\"][\"default\"][\"recaptcha_backend\"]), [1]);'"
+b 2 "echo redirect into env" "echo \"'recaptcha_backend' => null\" > app/etc/env.php"
+b 2 "fd redirect into env"   "printf '%s' \"recaptcha_frontend\" 1> app/etc/env.php"
 
 # --- opt-out + escape -------------------------------------------------------
 mkdir -p "$TMP/.claude"
