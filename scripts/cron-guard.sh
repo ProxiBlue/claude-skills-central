@@ -13,6 +13,14 @@
 # seconds, state tracked in ~/monitor/heartbeats/cron-guard-<name>.last-alert.
 # The wrapped command still runs every time regardless of cooldown — only
 # the alert is throttled.
+#
+# Usage-limit gate (host-tickets #20): jobs that run `claude` are skipped while
+# the account is at its session/weekly limit (claude-usage-gate.sh exit 75).
+# A skip prints "<job> paused (limit) ..." and exits 0, no alert. A claude job
+# is one whose argv names a `claude` binary; set CRON_GUARD_USAGE_GATE=1 for a
+# wrapper script that calls claude inside, =0 to turn the gate off. A job that
+# fails with the CLI's limit text also counts as a pause, not a failure, and
+# sets the pause flag so the next claude job skips until the reset.
 set -u
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck disable=SC1091
@@ -25,8 +33,26 @@ COOLDOWN="${COOLDOWN:-1800}"
 STATE_DIR="$HOME/monitor/heartbeats"
 STATE="$STATE_DIR/cron-guard-$NAME.last-alert"
 
+GATE="$DIR/claude-usage-gate.sh"
+gated="${CRON_GUARD_USAGE_GATE:-}"
+if [ -z "$gated" ]; then
+  gated=0
+  for a in "$@"; do [ "$(basename -- "$a")" = claude ] && { gated=1; break; }; done
+fi
+if [ "$gated" = 1 ] && [ -x "$GATE" ]; then
+  g=$("$GATE"); grc=$?
+  if [ "$grc" -eq 75 ]; then
+    printf '%s %s %s\n' "$(date -Iseconds)" "$NAME" "$g"; exit 0
+  fi
+fi
+
 out=$("$@" 2>&1); rc=$?
 printf '%s\n' "$out"
+
+if [ "$rc" -ne 0 ] && [ -x "$GATE" ] && "$GATE" --is-limit-text "$out"; then
+  g=$("$GATE" --mark "$(printf '%s' "$out" | grep -iE 'limit' | head -1)")
+  printf '%s %s %s\n' "$(date -Iseconds)" "$NAME" "$g"; exit 0
+fi
 
 if [ "$rc" -ne 0 ]; then
   now=$(date +%s)
