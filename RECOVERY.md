@@ -96,7 +96,7 @@ exists as a real independent clone at `~/claude-plugins-central/hcf`
 copy is a manually-synced mirror of it, not the source of truth.)
 
 **pb-hcf's agent-enrollment architecture, and why 2 places matter (2026-08-07).**
-Bundled agents in `pb-hcf/agents/*.md` ship **dormant** — no `phase` key, by
+Bundled agents in `pb-hcf/agent-templates/*.md` (pb-hcf 0.8.0+; `security-quorum` + its 3 specialists stay in `pb-hcf/agents/`) ship **dormant** — no `phase` key, by
 design (mirrors how HCF ships `standards-enforcer` commented out). HCF's own
 hook-discovery never globs a *different* plugin's `agents/` dir directly — it
 only globs `.claude/agents/*.md` in the current project (which for fleet
