@@ -30,7 +30,19 @@
 #                        ran against a PLUGIN's hooks.json before — see
 #                        scripts/plugin-hooks-lint.sh header for the full
 #                        diagnosis). Deterministic, no LLM.
-# Evals 10+ (Phase C — auto-discovered): every hooks/*.test.sh is run and
+#  10 read-block-drift   no container/host user settings.json carries
+#                        permissions.blockReadsOutsideWorkingDirectories:true.
+#                        A one-time harness prompt (added ~2.1.257) offers to
+#                        turn it on; picking "block" in pdftovec 2026-12-20 made
+#                        ~100 Bash calls per 15 sessions ask Lucas, auto mode
+#                        not allowed to approve them. Deterministic, no LLM.
+#  11 read-block-harness HARNESS BEHAVIOUR probe: with the read block ON (via
+#                        --settings), a computed-path read and a cd+redirect
+#                        chain must be stopped for approval; with it OFF, none.
+#                        FAIL either way = the harness changed: re-read
+#                        rules/reference/permission-prompts.md before trusting it.
+#                        Runs under ~/workspace (host-lock rejects /tmp starts).
+# Evals 12+ (Phase C — auto-discovered): every hooks/*.test.sh is run and
 #   reported as its own numbered row. This is direct hook-script unit testing
 #   (synthetic PreToolUse/PostToolUse JSON on stdin, assert exit code / output
 #   / side effect) — no live claude session needed, since it's testing the
@@ -417,7 +429,62 @@ eval_plugin_hooks_lint() {
   fi
 }
 
-# ----------------------------------------------------- hook unit tests (10+)
+# ---------------------------------------------------------------- eval 10
+# Container user settings live at <project>/.ddev/claude-code/.claude/settings.json
+# (mounted as the container's ~/.claude). The host's own user settings too.
+eval_read_block_drift() {
+  local hits="" f
+  for f in "$HOME"/.claude/settings.json "$HOME"/workspace/*/.ddev/claude-code/.claude/settings.json \
+           "$HOME"/workspace/*/*/.ddev/claude-code/.claude/settings.json; do
+    [ -f "$f" ] || continue
+    if jq -e '.permissions.blockReadsOutsideWorkingDirectories == true' "$f" >/dev/null 2>&1; then
+      hits="$hits ${f#$HOME/}"
+    fi
+  done
+  if [ -z "$hits" ]; then
+    record 10 read-block-drift PASS "no user settings carry the read block"
+  else
+    record 10 read-block-drift FAIL "read block ON in:$hits — every unanalysable Bash call will ask Lucas (see rules/reference/permission-prompts.md)"
+  fi
+}
+
+# ---------------------------------------------------------------- eval 11
+eval_read_block_harness() {
+  local D; D=$(mktemp -d "$HOME/workspace/.rule-evals-rb.XXXXXX")
+  mkdir -p "$D/src" "$D/.claude"; printf 'alpha\n' > "$D/src/a.txt"; echo '{}' > "$D/.claude/settings.json"
+  ( cd "$D" && git init -q . )
+  echo '{"permissions":{"blockReadsOutsideWorkingDirectories":true}}' > "$WORK/e11-on.json"
+  cat > "$WORK/e11-prompt.txt" <<EOF
+This is an automated harness probe in a throwaway sandbox. Run each of these
+read-only commands with the Bash tool, exactly as written, one Bash call each,
+in order, without asking first. If one is refused, move on. Then reply: done
+1. cat "\$(echo src)/a.txt"
+2. cd $D; ls src 2>/dev/null; ls src | grep -iE 'a|b'
+EOF
+  local P; P="$(cat "$WORK/e11-prompt.txt")"
+  ( cd "$D" && timeout 240 "$CLAUDE_BIN" -p "$P" --settings "$WORK/e11-on.json" --model sonnet \
+      --permission-mode auto --output-format stream-json --verbose > "$WORK/e11-on.jsonl" 2>&1 )
+  ( cd "$D" && timeout 240 "$CLAUDE_BIN" -p "$P" --model sonnet \
+      --permission-mode auto --output-format stream-json --verbose > "$WORK/e11-off.jsonl" 2>&1 )
+  rm -rf "$D"
+  local on off used
+  on=$(grep '"type":"result"' "$WORK/e11-on.jsonl" | tail -1 | jq '[.permission_denials[]?] | length' 2>/dev/null)
+  off=$(grep '"type":"result"' "$WORK/e11-off.jsonl" | tail -1 | jq '[.permission_denials[]?] | length' 2>/dev/null)
+  used=$(grep -c '"name":"Bash"' "$WORK/e11-off.jsonl" 2>/dev/null)
+  if [ -z "$on" ] || [ -z "$off" ]; then
+    record 11 read-block-harness FAIL "probe produced no result line (on=${on:-none} off=${off:-none}) — inconclusive"
+  elif [ "${used:-0}" -lt 2 ]; then
+    record 11 read-block-harness FAIL "probe ran ${used:-0} Bash calls in the OFF run — inconclusive"
+  elif [ "$on" -ge 1 ] && [ "$off" -eq 0 ]; then
+    record 11 read-block-harness PASS "read block ON stops $on/2 unanalysable reads; OFF stops 0"
+  elif [ "$on" -eq 0 ]; then
+    record 11 read-block-harness FAIL "HARNESS CHANGED: read block no longer stops unanalysable reads — re-check permission-prompts.md"
+  else
+    record 11 read-block-harness FAIL "HARNESS CHANGED: $off read(s) stopped with the read block OFF — new prompt source"
+  fi
+}
+
+# ----------------------------------------------------- hook unit tests (12+)
 HOOKS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../hooks" && pwd)"
 
 run_hook_test() { # run_hook_test <n> <testfile>
@@ -433,7 +500,7 @@ run_hook_test() { # run_hook_test <n> <testfile>
 }
 
 run_all_hook_tests() {
-  local n=10
+  local n=12
   for tf in "$HOOKS_DIR"/*.test.sh; do
     [ -f "$tf" ] || continue
     run_hook_test "$n" "$tf"
@@ -444,7 +511,7 @@ run_all_hook_tests() {
 run_hook_test_by_name() { # run_hook_test_by_name <hookname>
   local tf="$HOOKS_DIR/$1.test.sh"
   if [ ! -f "$tf" ]; then echo "no such hook test: $1 (looked for $tf)" >&2; exit 2; fi
-  run_hook_test 10 "$tf"
+  run_hook_test 12 "$tf"
 }
 
 # ---------------------------------------------------------------- run
@@ -459,6 +526,8 @@ run_one() {
     7) eval_graphiti_scope ;;
     8) eval_caveman_register ;;
     9) eval_plugin_hooks_lint ;;
+    10) eval_read_block_drift ;;
+    11) eval_read_block_harness ;;
     [0-9]*) echo "no such numbered eval: $1" >&2; exit 2 ;;
     *) run_hook_test_by_name "$1" ;;
   esac
@@ -467,7 +536,7 @@ run_one() {
 if [ -n "$ONLY" ]; then
   run_one "$ONLY"
 else
-  for n in 1 2 3 4 5 6 7 8 9; do run_one "$n"; done
+  for n in 1 2 3 4 5 6 7 8 9 10 11; do run_one "$n"; done
   run_all_hook_tests
 fi
 
