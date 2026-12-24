@@ -63,19 +63,16 @@
       "description": "mage-os magento2-lsp MCP server: merged Magento config (DI preferences, plugin chains, config paths) for AI agents. Auto-detects project via app/etc/di.xml; inert in M1/non-Magento projects."
     },
     "playwright": {
-      "command": "npx",
+      "command": "sh",
       "args": [
-        "-y",
-        "@playwright/mcp",
-        "--no-sandbox",
-        "--isolated",
-        "--ignore-https-errors"
+        "-c",
+        "EXE=/usr/local/bin/google-chrome-mcp; for d in \"$HOME/.cache/ms-playwright\" /opt/playwright-browsers; do [ -x \"$EXE\" ] && break; EXE=$(ls -d \"$d\"/chromium-*/chrome-linux*/chrome 2>/dev/null | sort -V | tail -1); done; if [ -n \"$EXE\" ] && [ -x \"$EXE\" ]; then exec npx -y @playwright/mcp --executable-path=\"$EXE\" --no-sandbox --isolated --ignore-https-errors; fi; exec npx -y @playwright/mcp --no-sandbox --isolated --ignore-https-errors"
       ],
       "env": {
         "PLAYWRIGHT_CHROMIUM_ARGS": "--no-sandbox --disable-setuid-sandbox --disable-dev-shm-usage --disable-gpu",
         "PLAYWRIGHT_IGNORE_HTTPS_ERRORS": "true"
       },
-      "description": "Playwright browser automation for visual page inspection and testing"
+      "description": "Playwright browser automation for visual page inspection and testing. Self-detecting browser: @playwright/mcp defaults to the 'chrome' channel (/opt/google/chrome/chrome), which no web container has, so every call failed with \"Chromium distribution 'chrome' is not found\". The command chain passes --executable-path: /usr/local/bin/google-chrome-mcp if baked (Dockerfile.chrome), else the newest playwright chromium in ~/.cache/ms-playwright or /opt/playwright-browsers. None found -> old default (call browser_install, or use chrome-devtools MCP whose tier 2 installs chromium). Headed on host X via DISPLAY :0."
     },
     "chrome-devtools": {
       "command": "sh",
