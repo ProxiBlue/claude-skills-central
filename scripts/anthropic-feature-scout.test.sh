@@ -47,12 +47,23 @@ cat > "$FX/api-notes.txt" <<EOF
 
 * Ancient feature
 EOF
+# claude.com/changelog markup (2026-12: support.claude.com release notes 302 here)
+RECENT_S=$(date -d '-2 days' '+%b %-d, %Y'); OLD_S=$(date -d '-60 days' '+%b %-d, %Y')
+cat > "$FX/apps-changelog.txt" <<EOF
+<section data-day=""><div data-when=""><i></i><span>$RECENT_S</span></div><div>
+<article class="x" data-post=""><div><span class="d">$RECENT_S</span><h2 class="h"><a href="/changelog/projects-message">Projects can now message each other</a></h2><div><p class="b">You can now let one project message &amp; ask another.</p></div></div></article>
+<article data-post=""><div><span>$RECENT_S</span><h2><a href="/changelog/ios-widget">New lock screen widget on iOS</a></h2><div><p>Pin a chat.</p></div></div></article>
+</div></section>
+<section data-day=""><div data-when=""><span>$OLD_S</span></div>
+<article data-post=""><div><span>$OLD_S</span><h2><a href="/changelog/ancient">Ancient apps thing</a></h2><div><p>Old.</p></div></div></article>
+</section>
+EOF
 printf -- '- [Remote Control](https://x/rc.md): drive sessions\n' > "$FX/docs-code.txt"
 printf '<a href="/news/announcements">x</a><a href="/news/big-launch">y</a>\n' > "$FX/news.txt"
 
 # 1st run: catch-up = claude-code 2 Added (gateway + Windows + Fixed dropped), sdk-py 1,
-# api-notes 1 recent non-fix; llms + news seed silently.
-out=$(run); check "first run catch-up count" "$(count "$out")" 4
+# api-notes 1 recent non-fix, apps-changelog 1 (iOS + old dropped); llms + news seed silently.
+out=$(run); check "first run catch-up count" "$(count "$out")" 5
 rep=$(ls "$T/state/reports/"*.md 2>/dev/null | head -1)
 check "report written" "$([ -n "$rep" ] && echo yes)" yes
 grep -q 'shiny hook event' "$rep"; check "feature line kept" $? 0
@@ -61,6 +72,9 @@ grep -q 'Fixed a crash' "$rep"; check "fix line dropped" $? 1
 grep -q 'Ancient feature' "$rep"; check "old dated entry not in catch-up" $? 1
 grep -q 'on_failure' "$rep"; check "keep-a-changelog New Features kept" $? 0
 grep -q 'undercount' "$rep"; check "api fix line dropped" $? 1
+grep -q 'Projects can now message each other: You can now let one project message & ask another. <https://claude.com/changelog/projects-message>' "$rep"; check "apps changelog entry: title, summary, link" $? 0
+grep -q 'lock screen widget' "$rep"; check "apps changelog mobile entry dropped" $? 1
+grep -q 'Ancient apps thing' "$rep"; check "apps changelog old entry not in catch-up" $? 1
 
 # 2nd run, nothing changed -> 0 new, no AI, nothing to post
 out=$(run); check "second run no new" "$(count "$out")" 0

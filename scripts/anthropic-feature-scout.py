@@ -89,8 +89,10 @@ SOURCES = [
      "url": "https://raw.githubusercontent.com/anthropics/claude-agent-sdk-typescript/main/CHANGELOG.md"},
     {"name": "api-notes", "kind": "dated_md",
      "url": "https://docs.claude.com/en/release-notes/api.md"},
-    {"name": "apps-notes", "kind": "dated_html",
-     "url": "https://support.claude.com/en/articles/12138966-release-notes"},
+    # 2026-12: the support.claude.com release-notes article 302s to claude.com/changelog
+    # (one <article data-post> per entry). New name = fresh state, so the first run
+    # seeds by date (CATCHUP_DAYS) instead of flooding from the old text-format ids.
+    {"name": "apps-changelog", "kind": "changelog_html", "url": "https://claude.com/changelog"},
     {"name": "docs-code", "kind": "llms", "url": "https://code.claude.com/docs/llms.txt"},
     {"name": "docs-platform", "kind": "llms", "url": "https://docs.claude.com/llms.txt"},
     {"name": "news", "kind": "news", "url": "https://www.anthropic.com/news"},
@@ -192,6 +194,39 @@ def parse_dated(lines: list[str], src: dict) -> list[dict]:
     return entries
 
 
+def _html_text(s: str) -> str:
+    return " ".join(html.unescape(re.sub(r"<[^>]+>", "", s)).split())
+
+
+def parse_changelog_html(raw: str, src: dict) -> list[dict]:
+    """claude.com/changelog: <article data-post> = <span>Dec 22, 2026</span> + <h2><a> title + <p> summary."""
+    out = []
+    for art in re.findall(r"<article\b[^>]*\bdata-post\b[^>]*>(.*?)</article>", raw, re.S):
+        dm = re.search(r"<span[^>]*>\s*([A-Z][a-z]{2,8}\.? \d{1,2}, 20\d\d)\s*</span>", art)
+        tm = re.search(r'<h2[^>]*>\s*<a[^>]*href="([^"]+)"[^>]*>(.*?)</a>', art, re.S)
+        if not (dm and tm):
+            continue
+        ds = dm.group(1).replace(".", "")
+        for fmt in ("%b %d, %Y", "%B %d, %Y"):
+            try:
+                d = dt.datetime.strptime(ds, fmt).date()
+                break
+            except ValueError:
+                d = None
+        if d is None:
+            continue
+        title = _html_text(tm.group(2))
+        pm = re.search(r"<p[^>]*>(.*?)</p>", art, re.S)
+        summary = _html_text(pm.group(1)) if pm else ""
+        if FIX_RE.match(title) or MOBILE_RE.search(f"{title} {summary}"):
+            continue
+        href = tm.group(1)
+        url = f"https://claude.com{href}" if href.startswith("/") else href
+        text = f"{title}: {summary} <{url}>" if summary else f"{title} <{url}>"
+        out.append({"section": d.isoformat(), "date": d, "text": text})
+    return out
+
+
 def parse_llms(text: str, src: dict) -> list[dict]:
     out = []
     for ln in text.splitlines():
@@ -216,6 +251,8 @@ def parse(src: dict, text: str) -> list[dict]:
         return parse_dated(text.splitlines(), src)
     if kind == "dated_html":
         return parse_dated(html_to_lines(text), src)
+    if kind == "changelog_html":
+        return parse_changelog_html(text, src)
     if kind == "llms":
         return parse_llms(text, src)
     return parse_news(text, src)
@@ -231,7 +268,7 @@ def diff_source(src: dict, entries: list[dict], st: dict) -> list[dict]:
     if not rec["seeded"]:
         if src["kind"] == "versioned":
             new = [e for e in entries if e["rank"] < src.get("catchup", 5)]
-        elif src["kind"] in ("dated_md", "dated_html"):
+        elif src["kind"] in ("dated_md", "dated_html", "changelog_html"):
             cut = dt.date.today() - dt.timedelta(days=CATCHUP_DAYS)
             new = [e for e in entries if e["date"] >= cut]
         else:

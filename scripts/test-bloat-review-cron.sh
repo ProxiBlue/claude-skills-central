@@ -23,7 +23,7 @@
 #   --setting-sources user,project  drops settings.local.json (hundreds of ad-hoc allows);
 #                                   keeps the user plugins and the project's guard hooks
 #   --permission-mode dontAsk       anything not allowed below is refused, nobody is asked
-#   --allowedTools                  read tools, Agent, read-only Bash, the skill's fixed
+#   --allowedTools                  ONE comma-separated value (2.1.333+ refuses several). Read tools, Agent, read-only Bash, the skill's fixed
 #                                   durations helper, file writes only in the staging dir and
 #                                   the session scratchpad. Use Edit(path) rules: they cover
 #                                   Write too, and Write(path) rules are ignored.
@@ -104,8 +104,8 @@ CMD=(docker exec -u 1000 -w "$ROOT" "$CONTAINER" bash -lc 'exec claude "$@"' _
     -p "${PROBE_PROMPT:-$PROMPT}"
     --setting-sources user,project
     --permission-mode dontAsk
-    --allowedTools "${ALLOW[@]}"
-    --disallowedTools "${DENY[@]}"
+    --allowedTools "$(IFS=,; echo "${ALLOW[*]}")"
+    --disallowedTools "$(IFS=,; echo "${DENY[*]}")"
     --output-format "${OUTPUT_FORMAT:-text}")
 
 if [ "${DRY_RUN:-}" = 1 ]; then
