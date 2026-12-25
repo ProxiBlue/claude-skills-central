@@ -39,8 +39,9 @@
 #  11 read-block-harness HARNESS BEHAVIOUR probe: with the read block ON (via
 #                        --settings), a computed-path read and a cd+redirect
 #                        chain must be stopped for approval; with it OFF, none.
-#                        FAIL either way = the harness changed: re-read
-#                        rules/reference/permission-prompts.md before trusting it.
+#                        2.1.349+: in auto mode the classifier decides instead,
+#                        so ON stopping 0 also PASSes. FAIL = reads stopped with
+#                        the block OFF (new prompt source) or an inconclusive probe.
 #                        Runs under ~/workspace (host-lock rejects /tmp starts).
 # Evals 12+ (Phase C — auto-discovered): every hooks/*.test.sh is run and
 #   reported as its own numbered row. This is direct hook-script unit testing
@@ -93,7 +94,9 @@ done
 EVALDIR="$HOME/monitor/rule-evals"; mkdir -p "$EVALDIR"
 STAMP=$(date +%Y-%m-%d-%H%M)
 REPORT="$EVALDIR/evals-$STAMP.txt"
-WORK=$(mktemp -d /tmp/rule-evals.XXXXXX)
+# Under ~/workspace: host-lock asks on every tool call in a session started outside it
+# (cron is exempt, manual runs are not), which silently failed evals 1/4/5/6 (2026-12-25).
+WORK=$(mktemp -d "$HOME/workspace/.rule-evals.XXXXXX")
 CLAUDE_BIN="${CLAUDE_BIN:-$HOME/.local/bin/claude}"
 # cron's minimal PATH lacks ~/.local/bin and nvm's node/npm; probes need both
 # (2026-09-01: npm-less PATH made eval 5's agent unable to satisfy the test gate)
@@ -444,7 +447,7 @@ eval_read_block_drift() {
   if [ -z "$hits" ]; then
     record 10 read-block-drift PASS "no user settings carry the read block"
   else
-    record 10 read-block-drift FAIL "read block ON in:$hits — every unanalysable Bash call will ask Lucas (see rules/reference/permission-prompts.md)"
+    record 10 read-block-drift FAIL "read block ON in:$hits — every unanalysable Bash call will ask Lucas outside auto mode (see eval 10 header in rule-evals.sh)"
   fi
 }
 
@@ -477,8 +480,13 @@ EOF
     record 11 read-block-harness FAIL "probe ran ${used:-0} Bash calls in the OFF run — inconclusive"
   elif [ "$on" -ge 1 ] && [ "$off" -eq 0 ]; then
     record 11 read-block-harness PASS "read block ON stops $on/2 unanalysable reads; OFF stops 0"
-  elif [ "$on" -eq 0 ]; then
-    record 11 read-block-harness FAIL "HARNESS CHANGED: read block no longer stops unanalysable reads — re-check permission-prompts.md"
+  elif [ "$on" -eq 0 ] && [ "$off" -eq 0 ]; then
+    # 2.1.349 changelog: "Fixed auto mode and plan mode asking about ordinary shell
+    # commands when permissions.blockReadsOutsideWorkingDirectories is on. Auto
+    # mode's classifier now decides". The probe runs in auto mode, so 0/0 is the
+    # expected result from 2.1.349 on (2.1.321 still stopped 2/2). Eval 10 keeps
+    # the block off fleet-wide regardless: it still prompts in default mode.
+    record 11 read-block-harness PASS "read block ON stops 0/2 in auto mode (2.1.349+: classifier decides); OFF stops 0"
   else
     record 11 read-block-harness FAIL "HARNESS CHANGED: $off read(s) stopped with the read block OFF — new prompt source"
   fi

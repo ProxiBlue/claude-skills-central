@@ -390,8 +390,8 @@
   "extraKnownMarketplaces": {
     "hcf": {
       "source": {
-        "source": "github",
-        "repo": "markshust/hcf"
+        "source": "directory",
+        "path": "/home/lucas/claude-plugins-central/seed/marketplaces/hcf"
       }
     },
     "cloudflare": {
@@ -491,7 +491,9 @@
     "CLAUDE_CODE_ENABLE_AWAY_SUMMARY": "0",
     "CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS": "150000",
     "CLAUDE_CODE_DISABLE_TERMINAL_TITLE": "1",
-    "CLAUDE_CODE_DISABLE_ADVISOR_TOOL": "1"
+    "CLAUDE_CODE_DISABLE_ADVISOR_TOOL": "1",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL": "claude-opus-5-5",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL": "claude-sonnet-5-5"
   },
   "bashOutputMaxChars": 15000
 }

@@ -1,6 +1,6 @@
 {
-  "fleet_target": "2.1.321",
-  "set_on": "2026-11-10",
+  "fleet_target": "2.1.358",
+  "set_on": "2026-12-25",
   "review_after_days": 21,
   "releases_behind_threshold": 20,
   "note": "Stability posture: fleet deliberately trails upstream. Lag threshold 20 = fires only on genuinely large drift, not on a fresh deliberate hold. 2.1.258 = the eval-verified version.",
@@ -44,6 +44,11 @@
       "version": "2.1.321",
       "set_on": "2026-11-10",
       "reason": "moved after rule-evals 2026-11-10: evals 1-7, 9 and all 33 hook unit tests pass on 2.1.321; eval 8 caveman-register fails (judge: register caveman, technical_content_ok false on a correct answer) identically on 2.1.316, 3/3 on candidate + 1/1 on baseline, so judge issue, not a version regression; owner approved the move. Adds Fable 5.2; fixes MCP OAuth token leak + Bash sandbox bypass."
+    },
+    {
+      "version": "2.1.358",
+      "set_on": "2026-12-25",
+      "reason": "moved after rule-evals 2026-12-25: on 2.1.358 evals 1-10 + all 44 hook unit tests pass (55 rows, 54 PASS). Eval 11 read-block-harness FAILs on 2.1.358, PASSes on 2.1.321: with blockReadsOutsideWorkingDirectories ON, unanalysable reads are no longer stopped. Eval 10 shows the block is off in host + workspace container user settings. Evals 1/4/5/6 first failed on BOTH versions: rule-evals built its workdir in /tmp and host-lock asks on every call in a session started outside ~/workspace (cron exempt). Fixed by moving WORK under ~/workspace, then they passed on both. HOST ONLY: opus/sonnet aliases held on 5.5 via ANTHROPIC_DEFAULT_OPUS_MODEL/ANTHROPIC_DEFAULT_SONNET_MODEL (2.1.354 makes Opus 5.6 the default: data-retention variant, effort medium); moving to 5.6 is the owner's call. Container settings.json carries NO hold: settings env beats shell env (tested 2026-12-25), so a hold there would break the ddev GLM branch, which exports these vars; containers need their own answer at the project PIN bump."
     }
   ]
 }
