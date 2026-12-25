@@ -17,3 +17,4 @@ pdftovec python
 ihop drupal
 ahhgg node
 help-radar python
+flip-a-vinyl python
