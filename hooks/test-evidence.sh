@@ -88,6 +88,12 @@ if [ -n "$FAMS" ]; then
   # opened the e2e gate. The real outcome is unknowable here: record nothing.
   BG_ID=$(echo "$INPUT" | jq -r '.tool_response.backgroundTaskId // .tool_response.timedOutAfterMs // empty' 2>/dev/null)
   INTR=$(echo "$INPUT" | jq -r '.tool_response.interrupted // false' 2>/dev/null)
+  # 2.1.349/2.1.352: a command the harness moves to the background now reaches
+  # PostToolUse as an EMPTY success (no backgroundTaskId, no output), so the
+  # check above misses it. A real test run always prints something; empty
+  # stdout+stderr from a runner = outcome unknown, never a pass.
+  OUT_LEN=$(echo "$INPUT" | jq -r '((.tool_response.stdout // "") + (.tool_response.stderr // "")) | length' 2>/dev/null)
+  [ "${OUT_LEN:-0}" = "0" ] && BG_ID="empty-success"
   if [ -n "$BG_ID" ] || [ "$INTR" = "true" ]; then
     jq -cn --arg msg "test-gate: evidence NOT recorded — this test run was moved to the background (or interrupted), so its exit status never reaches the recorder. Its result cannot open the gate whether it passes or fails. Re-run it in the FOREGROUND with an explicit Bash timeout that fits (max 600000ms); split by spec file / --grep if it doesn't fit." \
       '{hookSpecificOutput:{hookEventName:"PostToolUse",additionalContext:$msg}}' 2>/dev/null

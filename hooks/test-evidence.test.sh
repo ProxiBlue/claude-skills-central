@@ -17,7 +17,7 @@ EF="$REPO/.git/claude-test-gate/evidence.jsonl"
 
 run_hook() { # run_hook <command-string> -> stdout of hook
   jq -n --arg c "$1" --arg cwd "$REPO" \
-    '{tool_name:"Bash", tool_input:{command:$c}, tool_response:{stdout:"",stderr:""}, cwd:$cwd}' \
+    '{tool_name:"Bash", tool_input:{command:$c}, tool_response:{stdout:"OK (3 tests)",stderr:""}, cwd:$cwd}' \
     | bash "$HOOK" 2>/dev/null
 }
 
@@ -71,6 +71,10 @@ tbg() { # tbg <desc> <tool_response-json>
 }
 tbg "auto-backgrounded run" '{"stdout":"","stderr":"","interrupted":false,"backgroundTaskId":"b1x","timedOutAfterMs":600000}'
 tbg "interrupted run"       '{"stdout":"","stderr":"","interrupted":true}'
+# 2.1.349/2.1.352: a command moved to the background reaches PostToolUse as an EMPTY
+# success — no backgroundTaskId, no output. A test runner always prints something.
+tbg "empty success (2.1.352 background move)" '{"stdout":"","stderr":"","interrupted":false}'
+tbg "empty success, no fields at all"        '{}'
 
 echo "test-evidence.test.sh: $PASS passed, $FAIL failed"
 [ "$FAIL" = "0" ]

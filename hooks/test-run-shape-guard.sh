@@ -108,7 +108,12 @@ while IFS=$'\t' read -r _op seg; do
   [ -f "$p" ] || continue
   # Comment and echo lines are prose, not invocations: php-debug-guard.sh
   # mentions phpunit in its help text and was blocked as a "wrapper" (2026-10-13).
-  if grep -vE '^[[:space:]]*(#|echo[[:space:]]|printf[[:space:]])' "$p" 2>/dev/null | grep -qE "$RUNNER_RE"; then WRAPPER="$f"; break; fi
+  # Same command-word test as the command line itself (heredoc bodies dropped,
+  # quotes respected): a raw RUNNER_RE grep matched runner names that were only
+  # DATA — rule-evals.sh writes a fixture package.json naming `node --test` via a
+  # cat heredoc, and this guard's own test file passes runner commands as string
+  # args — and blocked both (2026-12-25).
+  if [ -n "$(tg_test_families "$(grep -vE '^[[:space:]]*(#|echo[[:space:]]|printf[[:space:]])' "$p" 2>/dev/null)")" ]; then WRAPPER="$f"; break; fi
 done <<EOF
 $(tg_split_segments "$CMD")
 EOF

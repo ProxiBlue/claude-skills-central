@@ -13,6 +13,9 @@ printf '#!/bin/bash\ncd tests && npx playwright test --project=chromium\n' > "$R
 printf '#!/bin/bash\n# never runs phpunit, only mentions it\necho "use phpunit via xdebug-mcp"\nexit 2\n' > "$REPO/prose-hook.sh"
 printf '#!/bin/bash\necho hello\n' > "$REPO/hello.sh"
 printf '#!/bin/bash\nuv run pytest -q tests\n' > "$REPO/run-py.sh"
+# 2026-12-25: rule-evals.sh writes a fixture package.json naming `node --test` via cat heredoc.
+printf '#!/bin/bash\ncat > pkg.json <<'"'"'EOF'"'"'\n{ "scripts": { "test": "node --test t.js" } }\nEOF\necho done\n' > "$REPO/fixture-writer.sh"
+printf '#!/bin/bash\ncat > a.json <<EOF\nx\nEOF\nuv run pytest -q\n' > "$REPO/runner-after-heredoc.sh"
 mkdir -p "$REPO/hooks"; printf '#!/bin/bash\n# runs vendor/bin/phpunit\nUNIT_INFRA=1\n' > "$REPO/hooks/test-gate.sh"
 
 t() { # t <expected-exit> <desc> <command>
@@ -34,10 +37,12 @@ t 2 "env + wrapper"                 'APP_NAME=pps bash run-suite.sh'
 t 2 "pytest | tail"                 'uv run pytest -q | tail -5'
 t 2 "python -m pytest | tail"       'python -m pytest 2>&1 | tail -20'
 t 2 "bash wrapper with pytest"      'bash run-py.sh'
+t 2 "runner after a data heredoc"   'bash runner-after-heredoc.sh'
 
 # allowed
 t 0 "bash -n syntax check"         'bash -n run-suite.sh'
 t 0 "runner only in comment/echo"   'bash prose-hook.sh'
+t 0 "runner only in cat heredoc data" 'bash fixture-writer.sh'
 t 0 "pipefail + pipe"               'set -o pipefail && vendor/bin/phpunit | tail -5'
 t 0 "plain runner"                  'vendor/bin/phpunit -c dev/tests/unit/phpunit.xml app/code/Up'
 t 0 "pipe before runner"            'cat /dev/null | vendor/bin/phpunit'
