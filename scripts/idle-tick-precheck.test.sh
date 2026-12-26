@@ -187,6 +187,63 @@ ISSUES="$T/ready.json" out=$(run "${BASE[@]}" -- sh -c 'echo woke > "$0"' "$T/wo
 [ "$rc" = 0 ] && [ ! -e "$T/woke2" ] && [[ "$out" == "SKIP: previous tick still running"* ]] && ok "a tick while the last wake still runs: SKIP" || bad "overlap" "rc=$rc out=$out"
 wait "$slow"
 
+# --- ticket flow: plan, focus panel, code (pdftovec #356) ----------------------
+PLANB='<!-- pb-plan -->
+## Plan
+STATUS of the build: nothing built yet
+WIP notes for the panel'
+PANELB='<!-- pb-plan-panel -->
+### Focus panel on the plan, round 1: changes asked
+STATUS: the panel wants the price shown first'
+issues "$(issue 40 ready-to-plan '' '')" \
+       "$(issue 41 ready-to-plan,needs-owner '' '')" \
+       "$(issue 42 ready-to-plan '' "INFO: older note|$PLANB|$PANELB")" \
+       "$(issue 43 ready-to-plan,ready-to-focus '' "$PLANB")" \
+       "$(issue 44 ready-to-code,ready-to-focus '' '')" \
+       "$(issue 45 ready-to-code,ready-to-plan '' '')" \
+       "$(issue 46 ready-to-code '' "$PLANB|$PANELB")" \
+       "$(issue 47 ready-to-plan '' 'CLAIMED by html-8d, planning by hand')" \
+       "$(issue 48 ready-to-plan lucas '')" > "$T/flow.json"
+FLOW=("${BASE[@]}" --exclude-label needs-owner --plan-label ready-to-plan)
+ISSUES="$T/flow.json" out=$(run "${FLOW[@]}"); rc=$?
+[ "$rc" = 0 ] && [[ "$out" == *"1 ready (#46)"* && "$out" == *"3 to plan (#40, #42, #45)"* ]] \
+  && ok "flow: plan tickets and build tickets are reported apart" || bad "flow split" "rc=$rc out=$out"
+[[ "$out" != *"#41"* ]] && ok "flow: a plan ticket with needs-owner is skipped" || bad "flow needs-owner" "$out"
+[[ "$out" == *"#42"* ]] && ok "flow: revision round found, plan and panel comments are not claims" || bad "flow round 2" "$out"
+[[ "$out" != *"#43"* && "$out" != *"#44"* ]] && ok "flow: a ticket with ready-to-focus is never planned or built" || bad "flow focus" "$out"
+[[ "$out" != *"ready (#45"* && "$out" != *"ready (#46, #45"* && "$out" == *"to plan"*"#45"* ]] && ok "flow: ready-to-code plus ready-to-plan (owner sent it back) is planned, never built" || bad "flow plan not build" "$out"
+[[ "$out" == *"#46"* ]] && ok "flow: a passed plan's comments do not block the build" || bad "flow build after plan" "$out"
+[[ "$out" != *"#47"* && "$out" != *"#48"* ]] && ok "flow: a claimed or assigned plan ticket is skipped" || bad "flow claimed plan" "$out"
+
+ISSUES="$T/flow.json" out=$(run "${FLOW[@]}" -- sh -c 'echo "b=$IDLE_TICK_READY p=$IDLE_TICK_PLAN" > "$0"' "$T/stages"); rc=$?
+[ "$rc" = 0 ] && [ "$(cat "$T/stages" 2>/dev/null)" = "b=46 p=40 42 45" ] && ok "flow: CMD gets IDLE_TICK_READY and IDLE_TICK_PLAN" || bad "flow env" "rc=$rc $(cat "$T/stages" 2>/dev/null)"
+
+ISSUES="$T/flow.json" out=$(run "${BASE[@]}" --exclude-label needs-owner); rc=$?
+[ "$rc" = 0 ] && [[ "$out" == *"1 ready (#46)"* && "$out" != *"to plan"* && "$out" != *"#44"* && "$out" != *"#45"* ]] \
+  && ok "flow: without --plan-label nothing is planned, and flow tickets are still never buildable" || bad "flow off" "rc=$rc out=$out"
+
+issues "$(issue 40 ready-to-plan '' '')" > "$T/planonly.json"
+echo '[{"number":9,"title":"Plan for #40","body":"","headRefName":"feature/x"}]' > "$T/prs-plan.json"
+ISSUES="$T/planonly.json" out=$(run "${FLOW[@]}"); rc=$?
+[ "$rc" = 0 ] && [[ "$out" == "WAKE: 1 to plan (#40)"* ]] && ok "flow: a plan ticket alone wakes the tick" || bad "flow plan only" "rc=$rc out=$out"
+ISSUES="$T/planonly.json" PRS="$T/prs-plan.json" out=$(run "${FLOW[@]}"); rc=$?
+[ "$rc" = 1 ] && [[ "$out" == "SKIP: no ready ticket"*"or ready-to-plan"* ]] && ok "flow: an open PR naming a plan ticket claims it" || bad "flow pr claim" "rc=$rc out=$out"
+
+PRS="$T/prs-none.json"   # the PR fixture above names #40
+ISSUES="$T/flow.json" out=$(run "${FLOW[@]}" --plan-only -- sh -c 'echo "b=$IDLE_TICK_READY p=$IDLE_TICK_PLAN" > "$0"' "$T/planonly-env"); rc=$?
+[ "$rc" = 0 ] && [ "$(cat "$T/planonly-env" 2>/dev/null)" = "b= p=40 42 45" ] && ok "flow: --plan-only reports no build ticket" || bad "plan-only env" "rc=$rc $(cat "$T/planonly-env" 2>/dev/null)"
+ISSUES="$T/ready.json" out=$(run "${FLOW[@]}" --plan-only); rc=$?
+[ "$rc" = 1 ] && [[ "$out" == "SKIP: no ready ticket"*"(label ready-to-plan)" ]] && ok "flow: --plan-only with only build tickets: SKIP" || bad "plan-only skip" "rc=$rc out=$out"
+ISSUES="$T/flow.json" run "${BASE[@]}" -- sh -c 'sleep 3' >/dev/null 2>&1 & building=$!
+sleep 1
+ISSUES="$T/flow.json" out=$(run "${FLOW[@]}" --plan-only); rc=$?
+[ "$rc" = 0 ] && [[ "$out" == "WAKE: 3 to plan"* ]] && ok "flow: a plan tick does not wait behind a running build" || bad "plan-only lock" "rc=$rc out=$out"
+ISSUES="$T/flow.json" out=$(run "${BASE[@]}"); rc=$?
+[ "$rc" = 1 ] && [[ "$out" == "SKIP: previous tick still running"* ]] && ok "flow: a second build tick still waits" || bad "build lock kept" "rc=$rc out=$out"
+wait "$building"
+out=$(run --repo acme/shop --plan-only 2>&1); rc=$?
+[ "$rc" = 2 ] && [[ "$out" == *"--plan-only needs --plan-label"* ]] && ok "flow: --plan-only without --plan-label is refused" || bad "plan-only args" "rc=$rc out=$out"
+
 # --- decision log -------------------------------------------------------------
 L="$T/state/idle-tick-precheck.log"
 python3 - "$L" <<'PY' && ok "every run wrote one JSON line (at, decision, reason, session, repo)" || { echo "FAIL decision log"; fail=1; }
