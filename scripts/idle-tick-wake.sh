@@ -60,8 +60,13 @@ A7. No worktree, no branch, no commit, no file change in the repo for a plan tic
 
 PART B, build stage. Only when the BUILD list is not "none"; one ticket per run:
 1. Take the next ticket from ranked queue #69 (gh issue view 69 --repo ProxiBlue/pdftovec): the first
-   ready-to-code ticket nobody has claimed (no assignee, no open PR, no in-progress note, no branch/worktree with
-   commits for it). Skip tickets labelled needs-owner, ready-to-plan or ready-to-focus and anything parked for
+   ready-to-code ticket nobody has claimed (no assignee, no open PR, no claim comment in force, no branch/worktree with
+   commits for it). For comments the newest claim or release line decides: "RELEASED: why" or the owner's
+   "Needs build" / "nobody is working on it" voids every claim, READY TO MERGE or MERGED note above it; a STATUS
+   note is not a claim; a CLAIMED note over 24 hours old with no comment after it is a dead run's. Still read
+   the notes: work that is already built or waits on the owner is not yours to build again.
+   Found one already built on local live: comment "MERGED <commit>: already on local live, owner to close"
+   (not STATUS, which would leave it in this list every hour) and take the next. Skip tickets labelled needs-owner, ready-to-plan or ready-to-focus and anything parked for
    the owner. If the ticket has a <!-- pb-plan --> comment, the newest one is the scope the panel passed: build
    that, and make the plan folder from it.
 2. Claim it at once: a ticket comment (gh-comment-hidden.sh) whose first line starts with "CLAIMED idle tick".

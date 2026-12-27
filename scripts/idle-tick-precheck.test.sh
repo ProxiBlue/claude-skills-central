@@ -73,11 +73,11 @@ ISSUES="$T/none.json" out=$(run "${BASE[@]}" -- sh -c 'echo woke > "$0"' "$T/wok
 # --- claimed tickets do not count --------------------------------------------
 issues "$(issue 20 ready-to-code lucas '')" \
        "$(issue 21 ready-to-code '' 'CLAIMED (host loop 12-18). building')" \
-       "$(issue 22 ready-to-code '' '<!-- pb-product-triage -->|STATUS: built, tests green')" \
+       "$(issue 22 ready-to-code '' '<!-- pb-product-triage -->|READY TO MERGE: built, tests green')" \
        "$(issue 23 ready-to-code,needs-owner '' '')" \
        "$(issue 69 ready-to-code '' '')" > "$T/claimed.json"
 ISSUES="$T/claimed.json" out=$(run "${BASE[@]}" --exclude-label needs-owner --skip-issue 69); rc=$?
-[ "$rc" = 1 ] && [[ "$out" == "SKIP: no ready ticket"* ]] && ok "assignee, claim note, status note, excluded label, skipped issue: none ready" || bad "claimed" "rc=$rc out=$out"
+[ "$rc" = 1 ] && [[ "$out" == "SKIP: no ready ticket"* ]] && ok "assignee, claim note, merge note, excluded label, skipped issue: none ready" || bad "claimed" "rc=$rc out=$out"
 
 issues "$(issue 30 ready-to-code '' '<!-- pb-product-triage -->
 ### Triage: **P3**
@@ -243,6 +243,47 @@ ISSUES="$T/flow.json" out=$(run "${BASE[@]}"); rc=$?
 wait "$building"
 out=$(run --repo acme/shop --plan-only 2>&1); rc=$?
 [ "$rc" = 2 ] && [[ "$out" == *"--plan-only needs --plan-label"* ]] && ok "flow: --plan-only without --plan-label is refused" || bad "plan-only args" "rc=$rc out=$out"
+
+# --- newest claim or release wins; a dead claim expires (Lucas 2026-12-27, pdftovec #26 and #386) --------------
+at() { # $1 number  then pairs: hours-ago body   (comments with createdAt, in the order given)
+  python3 - "$@" <<'PY'
+import json, sys
+from datetime import datetime, timedelta, timezone
+n, rest = int(sys.argv[1]), sys.argv[2:]
+now = datetime.now(timezone.utc)
+cs = [{"body": b, "createdAt": (now - timedelta(hours=float(h))).strftime("%Y-%m-%dT%H:%M:%SZ")}
+      for h, b in zip(rest[::2], rest[1::2])]
+print(json.dumps({"number": n, "title": f"ticket {n}", "labels": [{"name": "ready-to-code"}], "assignees": [],
+                  "comments": cs}))
+PY
+}
+free()  { issues "$2" > "$T/c.json"; out=$(ISSUES="$T/c.json" run "${BASE[@]}" "${@:3}"); rc=$?
+          [ "$rc" = 0 ] && ok "free: $1" || bad "free: $1" "rc=$rc out=$out"; }
+taken() { issues "$2" > "$T/c.json"; out=$(ISSUES="$T/c.json" run "${BASE[@]}" "${@:3}"); rc=$?
+          [ "$rc" = 1 ] && ok "claimed: $1" || bad "claimed: $1" "rc=$rc out=$out"; }
+
+free  "claims, then the owner's 'Needs build' (#26)" "$(at 26 40 'CLAIMED idle tick' 38 'READY TO MERGE feature/26_x' 30 'IN PROGRESS: slice 2' \
+        2 'Needs build: slice 2. Earlier claim, merge and progress notes above are void; nobody is working on it')"
+free  "only a STATUS note (#386)" "$(at 386 13 'STATUS: found more places')"
+free  "RELEASED: after a claim" "$(at 50 3 'CLAIMED idle tick' 1 'RELEASED: builder stopped')"
+free  "'nobody is working on it' in the middle of a line" "$(at 50 3 'CLAIMED idle tick' 1 'Checked: nobody is working on it.')"
+free  "date order decides, not list order" "$(at 50 1 'RELEASED: void' 3 'CLAIMED idle tick')"
+taken "claim, then READY TO MERGE" "$(at 51 5 'CLAIMED idle tick' 1 'READY TO MERGE feature/51_x')"
+taken "claimed again after a release" "$(at 51 5 'CLAIMED a' 3 'RELEASED: stopped' 1 'CLAIMED b')"
+taken "a STATUS note after a claim does not free it" "$(at 51 5 'CLAIMED idle tick' 1 'STATUS: blocked, review failed')"
+taken "'Released to live' is news, not a release" "$(at 51 5 'MERGED local live' 1 'Released to live 2026-12-27')"
+taken "one comment, last line wins" "$(at 51 1 $'RELEASED: old claim\nCLAIMED idle tick')"
+taken "a release word inside the triage comment is ignored" "$(at 51 5 'CLAIMED x' 1 $'<!-- pb-product-triage -->\nNEEDS BUILD: yes')"
+
+free  "CLAIMED over 24 h ago, nothing said since" "$(at 52 25 'CLAIMED idle tick')"
+free  "old claim, only the triage bot spoke since" "$(at 52 30 'CLAIMED idle tick' 2 '<!-- pb-product-triage --> P2')"
+taken "CLAIMED under 24 h ago" "$(at 52 23 'CLAIMED idle tick')"
+taken "old claim, but a later note says it was finished" "$(at 52 90 'CLAIMED idle tick' 80 'Done. Merged to local live, not pushed')"
+taken "READY TO MERGE never expires" "$(at 52 900 'READY TO MERGE feature/52_x')"
+taken "--stale-hours 0 turns expiry off" "$(at 52 900 'CLAIMED idle tick')" --stale-hours 0
+taken "a claim with no date never expires" "$(issue 52 ready-to-code '' 'CLAIMED idle tick')"
+git -C "$R" branch -f feature/52_x "$(git -C "$R" for-each-ref --format='%(objectname)' --sort=-committerdate refs/heads --no-merged live | head -1)"
+taken "old claim whose branch has commits" "$(at 52 25 'CLAIMED idle tick')" --repo-path "$R" --base live
 
 # --- decision log -------------------------------------------------------------
 L="$T/state/idle-tick-precheck.log"

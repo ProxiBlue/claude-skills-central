@@ -14,8 +14,10 @@ A tick fires (WAKE) only when ALL hold; anything else is a SKIP:
      absent = skip). Without it (headless: CMD starts a fresh session) only the lock guards overlap;
   3. the repo has at least one open ticket with --label (to build) or, with --plan-label, with that label (to
      plan) that nobody has claimed. Claimed means any of: an assignee;
-     a comment line starting with a claim/status word (--claim-re; the triage bot's comment and the ticket
-     flow's plan and panel comments are ignored);
+     a claim comment (--claim-re) that is still in force: the newest claim or release line decides (RELEASE_RE:
+     "RELEASED: why" frees a ticket), a STATUS note is neither, and a bare CLAIMED / IN PROGRESS / WIP older than
+     --stale-hours with no comment after it is a dead builder's and expires. The triage bot's comment and the
+     ticket flow's plan and panel comments are ignored;
      an open PR naming the ticket (#N in title/body, or N in its branch name);
      with --repo-path, a local branch naming the ticket that has commits ahead of --base.
 Ticket flow (pdftovec #356, owner 2026-12-26): a ticket is planned (`ready-to-plan`), the focus panel reacts to the
@@ -62,7 +64,13 @@ TRIAGE_MARK = "<!-- pb-product-triage -->"
 # text is free prose and may well start a line with STATUS or WIP).
 IGNORE_MARKS = (TRIAGE_MARK, "<!-- pb-plan -->", "<!-- pb-plan-panel -->")
 PLAN_STAGE, FOCUS_STAGE = "ready-to-plan", "ready-to-focus"
-CLAIM_RE = r"^\s*(CLAIMED|CLAIM|IN PROGRESS|IN-PROGRESS|WIP|STATUS|READY TO MERGE|MERGED|NOT MERGED)\b"
+# No STATUS here: it opens ordinary notes, and counting it hid tickets for good (pdftovec #386, 2026-12-27).
+CLAIM_RE = r"^\s*(CLAIMED|CLAIM|IN PROGRESS|IN-PROGRESS|WIP|READY TO MERGE|MERGED|NOT MERGED)\b"
+# Frees a claimed ticket. Capitals and a colon, so "Released to live" is not one; the owner's own wording any case.
+RELEASE_RE = (r"^\s*(?:RELEASED|VOID|UNCLAIMED|BACK IN QUEUE):"
+              r"|^\s*(?i:needs build)\b|(?i:\bnobody is working on it\b)")
+# Only "someone is on it" can go stale. READY TO MERGE and MERGED mean built: they hold until released.
+STALE_RE = re.compile(r"\s*(CLAIMED|CLAIM|IN PROGRESS|IN-PROGRESS|WIP)\b")
 GH_TIMEOUT = 60
 
 
@@ -162,8 +170,36 @@ def branch_claims(path: str, base: str | None) -> list[tuple[str, int]]:
     return out
 
 
+def age_hours(stamp: str) -> float:
+    """Hours since a GitHub timestamp; 0 when it is missing or unreadable (never stale)."""
+    try:
+        at = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+        return (datetime.now(timezone.utc) - at).total_seconds() / 3600
+    except (ValueError, TypeError):
+        return 0.0
+
+
+def claimed_by_comment(comments: list[dict], claim: re.Pattern, stale_hours: float) -> bool:
+    """Whether the newest claim or release line is a claim that has not gone stale."""
+    said = [c for c in comments if not any(m in (c.get("body") or "") for m in IGNORE_MARKS)]
+    said.sort(key=lambda c: c.get("createdAt") or "")          # stable: undated comments keep their order
+    release = re.compile(RELEASE_RE, re.M)
+    for i in range(len(said) - 1, -1, -1):
+        body = said[i].get("body") or ""
+        claims = list(claim.finditer(body))
+        last_release = max((m.start() for m in release.finditer(body)), default=-1)
+        if not claims and last_release < 0:
+            continue
+        if not claims or last_release > claims[-1].start():
+            return False
+        # Any later comment (blocked, done, merged) means the builder did report: only silence is a dead claim.
+        silent = i == len(said) - 1 and STALE_RE.match(claims[-1].group(0)) is not None
+        return not (silent and stale_hours > 0 and age_hours(said[i].get("createdAt") or "") > stale_hours)
+    return False
+
+
 def unclaimed(a, label: str, exclude: set[str]) -> list[int]:
-    """Open tickets with `label`, none of `exclude`, no assignee and no claim comment."""
+    """Open tickets with `label`, none of `exclude`, no assignee and no claim comment in force."""
     issues = gh_json(["issue", "list", "--repo", a.repo, "--state", "open", "--label", label, "--limit", "200",
                       "--json", "number,title,labels,assignees,comments"], "gh issue list")
     claim = re.compile(a.claim_re, re.M)
@@ -178,8 +214,7 @@ def unclaimed(a, label: str, exclude: set[str]) -> list[int]:
             continue
         if it.get("assignees"):
             continue
-        bodies = [c.get("body") or "" for c in it.get("comments") or []]
-        if any(claim.search(b) for b in bodies if not any(m in b for m in IGNORE_MARKS)):
+        if claimed_by_comment(it.get("comments") or [], claim, a.stale_hours):
             continue
         cand.append(n)
     return cand
@@ -233,6 +268,9 @@ def main() -> int:
     ap.add_argument("--exclude-label", action="append", default=[])
     ap.add_argument("--skip-issue", action="append", type=int, default=[], help="e.g. the ranked-queue issue itself")
     ap.add_argument("--claim-re", default=CLAIM_RE)
+    ap.add_argument("--stale-hours", type=float, default=24,
+                    help="a CLAIMED / IN PROGRESS / WIP comment this old with nothing after it no longer counts "
+                         "(0 = never expires)")
     ap.add_argument("--repo-path", help="local checkout: a branch naming a ticket, with commits, claims it")
     ap.add_argument("--base", help="base branch for --repo-path (default: live, else main, else master)")
     ap.add_argument("--plan-only", action="store_true",

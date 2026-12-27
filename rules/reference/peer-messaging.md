@@ -60,6 +60,18 @@ requests asked. and then action them"
   - no `git add` / `commit` / `merge` / `cherry-pick` / `revert` / `rebase` / `am` / stash /
     `worktree add` in a project repo or any of its worktrees (also not through `ddev exec` or
     `docker exec ddev-<name>-web`);
+  - since host-tickets #32 (2026-12-26) also no `rm` / `mv` / `reset` / `restore` / `checkout` /
+    `switch` / `push` / `pull` / `apply` / `clean`, no creating, moving or deleting a tag or
+    branch, and no commit built by plumbing (`commit-tree`, `update-index`, `read-tree`,
+    `update-ref`). Reads stay free: `status`, `log`, `diff`, `fetch`, tag and branch listing,
+    `--dry-run`;
+  - the guard fails closed: a git write whose target it cannot read from the command text
+    (`git -C $p`, `cd "$d" && git add`, a loop over `$(ls)`, `GIT_DIR=$x`, an `xargs` or
+    `find -execdir` placeholder) is blocked too. In a host-owned or plain repo, re-run it with
+    the literal path, or set the variable to a literal in the same command
+    (`for p in a b; do git -C $p commit ...` over literal words is followed);
+  - a script written by heredoc counts as the command (`cat > x.sh <<EOF`, `bash <<EOF`), and
+    a git write under `/var/www/html` in it is a write in a project;
   - no HCF `plan-create` / `plan-orchestrate`, and no HCF workers (`tdd-worker`,
     `standards-enforcer`, `devils-advocate`) for a project;
   - no taking over a handover.
@@ -74,6 +86,9 @@ requests asked. and then action them"
   work in his own terminal.
 - Trigger: 2026-12-01, `host-workspace-2` took over pdftovec task 016 (embroidery stitch types)
   and ran a tdd-worker from the host in the project worktree.
+- Second trigger: 2026-12-25, one `for p in ...; do git -C $p add ...; git -C $p commit ...`
+  loop from the host committed in 13 project repos; the guard read `$p` as text and let it
+  through (host-tickets #32).
 
 ## Hard rules
 

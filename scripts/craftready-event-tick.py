@@ -65,6 +65,8 @@ DEFAULTS = {
 }
 CONFIG_PATH = os.path.expanduser("~/.config/craftready-event-tick.json")
 STATE_PATH = os.path.expanduser("~/.local/state/craftready-event-tick/state.json")
+# What each event is and how it usually looks, by event id without the year. Shown on the ticket dashboard.
+ABOUT_PATH = os.path.join(os.path.dirname(os.path.realpath(__file__)), "craftready-event-about.json")
 TIER = {"Major": 1, "Mid-size": 2, "Small": 3}
 UID_RE = re.compile(r"^craftready-(\d{4})-(.+?)(-start)?@craftready-events$")
 
@@ -82,6 +84,16 @@ def load_state() -> dict:
         with open(STATE_PATH) as fh:
             return json.load(fh)
     return {}
+
+
+def load_about() -> dict:
+    """{event id: {"about", "look"}}. The summaries are extra: a missing or broken file never stops the calendar."""
+    try:
+        with open(ABOUT_PATH, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError) as exc:
+        print(f"event summaries not readable: {exc}", file=sys.stderr)
+        return {}
 
 
 def save_state(state: dict) -> None:
@@ -462,14 +474,16 @@ def main() -> int:
 
     if args.cmd == "events":
         status = {e["key"]: s for s, rows in (("due", due), ("late", late), ("upcoming", upcoming)) for e in rows}
-        rows = []
+        rows, about = [], load_about()
         for ev in sorted(events.values(), key=lambda e: e["date"]):
             st = state.get(ev["key"]) or {}
+            info = about.get(ev["key"].partition("-")[2]) or {}
             rows.append({
                 "key": ev["key"], "name": ev["name"], "date": str(ev["date"]), "start": str(ev["start"]),
                 "fireOn": str(ev["start"] - dt.timedelta(days=cfg["trigger_days_before_start"])),
                 "days": (ev["date"] - today).days, "tier": ev["tier"], "size": SIZE[ev["tier"]],
                 "region": ev["region"], "notes": ev["notes"], "ideas": ev["ideas"],
+                "about": info.get("about", ""), "look": info.get("look", ""),
                 "status": ("skipped" if st.get("skipped") else "filed" if st else
                            "past" if ev["date"] < today else status.get(ev["key"], "upcoming")),
                 "issue": st.get("issue"), "issueUrl": issue_url(cfg, st["issue"]) if st.get("issue") else None,
