@@ -4,7 +4,7 @@
 Pipeline the owner asked for: full ticket -> PB Product (Paperclip) team + focus groups assess -> ticket
 adjusted to the feedback -> ready to code -> built on its own worktree and preview site -> owner approves.
 
-Each run does two things:
+Each run does three things:
   fire       Read the Nextcloud calendar `craft-ready-events`. An event whose "Start demos" entry is
              `trigger_days_before_start` days away or closer gets ONE full GitHub issue in the project repo
              (label `event-content`) and an email to the owner. At most `max_new_per_day`, majors first.
@@ -13,6 +13,9 @@ Each run does two things:
              Ready session to adjust and finalise the ticket. A session already open gets a chat thread; with
              none open, one is started in tmux and the owner is emailed how to attach. `ready-to-code` on
              the ticket = final (one email), after that the project's idle tick builds it.
+  deadline   Every event ticket gets a GitHub milestone due `live_days_before_event` days before the event: the day
+             the work must be LIVE, so people can still use it to make something in time (owner, 2026-12-28).
+             The PB Product sync ranks by that date. A milestone the owner set by hand is left alone.
 The host never writes project code: it files the ticket and nudges; the project session does the rest.
 
   craftready-event-tick.py run [--live] [--today YYYY-MM-DD] [--ics FILE] [--no-email]
@@ -51,7 +54,8 @@ DEFAULTS = {
     "tmux_session": "pdftovec-events",
     "tmux_boot_seconds": 40,
     "trigger_days_before_start": 14,   # fire this many days before the "Start demos" entry
-    "min_days_to_event": 10,           # closer than this = too late, skip (calendar's "last call" line)
+    "live_days_before_event": 14,      # the work must be live this long before the event (the ticket's deadline)
+    "min_days_to_event": 17,           # closer than this = too late, skip: the 14 above + 3 to build and approve
     "max_new_per_day": 1,
     "ideas_cap": {"1": 3, "2": 2, "3": 1},   # ideas handed over per event size
     "ssh": ["ssh", "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15",
@@ -183,6 +187,11 @@ def fmt(day: dt.date) -> str:
 SIZE = {1: "major", 2: "mid-size", 3: "small"}
 
 
+def deadline(ev: dict, cfg: dict) -> dt.date:
+    """The day the event's work must be live for customers."""
+    return ev["date"] - dt.timedelta(days=cfg["live_days_before_event"])
+
+
 def ticket(ev: dict, cfg: dict) -> tuple[str, str]:
     """Title and full body of the event ticket."""
     cap = cfg["ideas_cap"].get(str(ev["tier"]), 1)
@@ -201,6 +210,8 @@ def ticket(ev: dict, cfg: dict) -> tuple[str, str]:
         f"- **{ev['name']}**: {fmt(ev['date'])}, {ev['days_to_event']} days from the day this was filed.",
         f"- Where: {ev['region']}. Size: {SIZE[ev['tier']]}.",
         f"- Window to publish themed demos opens: {fmt(ev['start'])}.",
+        f"- **Must be live by {fmt(deadline(ev, cfg))}** ({cfg['live_days_before_event']} days before the event, so "
+        "people have time to make it). Approval, merge and deploy come before that date.",
     ]
     if ev["notes"]:
         lines.append(f"- Calendar note: {ev['notes']}")
@@ -274,6 +285,53 @@ def file_issue(cfg: dict, title: str, body: str) -> int:
         args += ["--label", label]
     url = gh(args, stdin=body).strip().splitlines()[-1]
     return int(url.rsplit("/", 1)[-1])
+
+
+def set_deadline(cfg: dict, ev: dict, number: int, ours: bool = False) -> str | None:
+    """Give the ticket the event's milestone. Returns the date now in force, None for a closed ticket. `ours` = the
+    milestone it carries was set by this tick, so it may be replaced when the event moved."""
+    due = str(deadline(ev, cfg))
+    now = json.loads(gh(["issue", "view", str(number), "-R", cfg["repo"], "--json", "state,milestone"]))
+    if now["state"] != "OPEN":
+        return None
+    has = str((now.get("milestone") or {}).get("dueOn") or "")[:10]
+    if has and not ours:
+        return has
+    title, path = f"{ev['name']} ({fmt(ev['date'])})", f"repos/{cfg['repo']}/milestones"
+    known = json.loads(gh(["api", f"{path}?state=all&per_page=100&sort=due_on&direction=desc"]))
+    if not any(m["title"] == title for m in known):
+        gh(["api", path, "-X", "POST", "--input", "-"], stdin=json.dumps({
+            "title": title, "due_on": f"{due}T12:00:00Z",
+            "description": f"Event {ev['date']}. Must be live by {due}, {cfg['live_days_before_event']} days before it."}))
+    gh(["issue", "edit", str(number), "-R", cfg["repo"], "--milestone", title])
+    return due
+
+
+def deadlines(cfg: dict, state: dict, events: dict, live: bool, out=None) -> int:
+    """Every filed, still open event ticket carries its deadline. Retried each run until it is set."""
+    rc = 0
+    for key, st in sorted(state.items()):
+        # a side ticket ('2027-lunar-new-year-moon-lightbox') belongs to the event its key starts with
+        ev = events.get(key) or next((events[k] for k in sorted(events, key=len, reverse=True) if key.startswith(k + "-")), None)
+        if not st.get("issue") or st.get("closed") or not ev or st.get("deadline_for") == str(ev["date"]):
+            continue
+        print(f"  #{st['issue']} {key}: deadline {deadline(ev, cfg)}", file=out or sys.stdout)
+        if not live:
+            continue
+        try:
+            got = set_deadline(cfg, ev, st["issue"], ours=st.get("deadline_by") == "tick")
+        except (RuntimeError, ValueError, KeyError, subprocess.TimeoutExpired) as exc:
+            print(f"    ERROR: {exc}", file=sys.stderr)
+            rc = 3
+            continue
+        note_deadline(st, ev, cfg, got)
+    return rc
+
+
+def note_deadline(st: dict, ev: dict, cfg: dict, got: str | None) -> None:
+    st["deadline_for"] = str(ev["date"])
+    if got:
+        st["deadline"], st["deadline_by"] = got, "tick" if got == str(deadline(ev, cfg)) else "owner"
 
 
 def issue_stage(cfg: dict, number: int) -> str:
@@ -370,7 +428,7 @@ def fired_email(ev: dict, cfg: dict, number: int | None) -> tuple[str, str]:
     ideas = ev["ideas"][: cfg["ideas_cap"].get(str(ev["tier"]), 1)]
     text = "\n".join([
         f"{ev['name']} is on {fmt(ev['date'])}, {ev['days_to_event']} days from now ({ev['region']}).",
-        f"The window to publish themed demos opens {fmt(ev['start'])}.",
+        f"The window to publish themed demos opens {fmt(ev['start'])}. It must be live by {fmt(deadline(ev, cfg))}.",
         "",
         f"The ticket for its themed examples and videos is filed: {issue_url(cfg, number)}",
         *[f"  - {i['text']}" for i in ideas],
@@ -480,6 +538,7 @@ def main() -> int:
             info = about.get(ev["key"].partition("-")[2]) or {}
             rows.append({
                 "key": ev["key"], "name": ev["name"], "date": str(ev["date"]), "start": str(ev["start"]),
+                "deadline": st.get("deadline") or str(deadline(ev, cfg)),
                 "fireOn": str(ev["start"] - dt.timedelta(days=cfg["trigger_days_before_start"])),
                 "days": (ev["date"] - today).days, "tier": ev["tier"], "size": SIZE[ev["tier"]],
                 "region": ev["region"], "notes": ev["notes"], "ideas": ev["ideas"],
@@ -521,6 +580,8 @@ def main() -> int:
         state[ev["key"]] = {"fired": str(today), "issue": number, "emailed": emailed,
                             "note": "filed from the dashboard's Make now button"}
         save_state(state)
+        deadlines(cfg, {ev["key"]: state[ev["key"]]}, events, True, out=sys.stderr)   # stdout is the JSON answer
+        save_state(state)
         print(json.dumps({"ok": True, "key": ev["key"], "issue": number, "issueUrl": issue_url(cfg, number),
                           "title": title, "emailed": emailed}))
         return 0
@@ -549,7 +610,7 @@ def main() -> int:
     live = args.live or cfg["live"]
     print(f"[{dt.datetime.now().isoformat(timespec='minutes')}] {'LIVE' if live else 'DRY-RUN'}: {len(events)} events, "
           f"due {len(due)}, too late {len(late)}, in state {len(state)}, fire {'on' if cfg['fire_enabled'] else 'HELD'}")
-    rc = follow_up(cfg, state, today, live, args.no_email)
+    rc = max(follow_up(cfg, state, today, live, args.no_email), deadlines(cfg, state, events, live))
     for ev in late:
         print(f"  skip (only {ev['days_to_event']} days left): {ev['name']}")
         if live and cfg["fire_enabled"]:
@@ -571,6 +632,7 @@ def main() -> int:
         emailed = False if args.no_email else send_email(cfg, *fired_email(ev, cfg, number))
         state[ev["key"]] = {"fired": str(today), "issue": number, "emailed": emailed}
         print(f"    filed #{number} · emailed {emailed}")
+        rc = max(rc, deadlines(cfg, {ev["key"]: state[ev["key"]]}, events, True))
     for ev in due[room:]:
         print(f"  waiting ({'fire held' if not cfg['fire_enabled'] else 'cap ' + str(cfg['max_new_per_day']) + '/day'}): "
               f"{ev['name']} ({ev['date']})")
