@@ -285,6 +285,19 @@ taken "a claim with no date never expires" "$(issue 52 ready-to-code '' 'CLAIMED
 git -C "$R" branch -f feature/52_x "$(git -C "$R" for-each-ref --format='%(objectname)' --sort=-committerdate refs/heads --no-merged live | head -1)"
 taken "old claim whose branch has commits" "$(at 52 25 'CLAIMED idle tick')" --repo-path "$R" --base live
 
+# A branch left behind by a builder who handed the ticket back does not claim it (#396, #257, #117, #299).
+TIP="$(git -C "$R" for-each-ref --format='%(objectname)' --sort=-committerdate refs/heads --no-merged live | head -1)"
+git -C "$R" branch -f feature/53_x "$TIP"; git -C "$R" branch -f feature/54_x "$TIP"
+free  "RELEASED ticket whose branch has commits (#396)" "$(at 53 30 'CLAIMED idle tick' 20 'RELEASED: owner rejected, replan on the branch')" --repo-path "$R" --base live
+free  "IN PROGRESS over 24 h ago whose branch has commits (#257)" "$(at 54 25 'IN PROGRESS: slice 1; left: slices 2-4')" --repo-path "$R" --base live
+taken "IN PROGRESS under 24 h ago whose branch has commits" "$(at 54 5 'IN PROGRESS: slice 1; left: slices 2-4')" --repo-path "$R" --base live
+taken "a silent WIP over 24 h ago whose branch has commits" "$(at 54 30 'WIP: build started')" --repo-path "$R" --base live
+taken "RELEASED, then claimed again, with a branch" "$(at 53 30 'RELEASED: stopped' 2 'CLAIMED idle tick')" --repo-path "$R" --base live
+at 53 30 'CLAIMED idle tick' 20 'RELEASED: owner rejected, replan on the branch' | sed 's/"ready-to-code"/"ready-to-plan"/' > "$T/c.json"
+issues "$(cat "$T/c.json")" > "$T/c2.json"
+out=$(ISSUES="$T/c2.json" run "${FLOW[@]}" --repo-path "$R" --base live); rc=$?
+[ "$rc" = 0 ] && [[ "$out" == *"#53"* ]] && ok "flow: a released ready-to-plan ticket with a kept branch is planned (#396)" || bad "flow released plan" "rc=$rc out=$out"
+
 # --- decision log -------------------------------------------------------------
 L="$T/state/idle-tick-precheck.log"
 python3 - "$L" <<'PY' && ok "every run wrote one JSON line (at, decision, reason, session, repo)" || { echo "FAIL decision log"; fail=1; }

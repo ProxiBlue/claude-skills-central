@@ -19,7 +19,9 @@ A tick fires (WAKE) only when ALL hold; anything else is a SKIP:
      --stale-hours with no comment after it is a dead builder's and expires. The triage bot's comment and the
      ticket flow's plan and panel comments are ignored;
      an open PR naming the ticket (#N in title/body, or N in its branch name);
-     with --repo-path, a local branch naming the ticket that has commits ahead of --base.
+     with --repo-path, a local branch naming the ticket that has commits ahead of --base, unless the ticket's
+     newest claim or release line handed it back: "RELEASED: why" (sent back for a new plan, #396) or an
+     IN PROGRESS note gone stale (a slice built, the next tick carries on with the branch, #257/#117/#299).
 Ticket flow (pdftovec #356, owner 2026-12-26): a ticket is planned (`ready-to-plan`), the focus panel reacts to the
 plan (`ready-to-focus`), and only then is it built (`ready-to-code`). A ticket carrying `ready-to-plan` or
 `ready-to-focus` is NEVER reported as buildable, whatever else it carries, and one carrying `ready-to-focus` is
@@ -179,8 +181,13 @@ def age_hours(stamp: str) -> float:
         return 0.0
 
 
-def claimed_by_comment(comments: list[dict], claim: re.Pattern, stale_hours: float) -> bool:
-    """Whether the newest claim or release line is a claim that has not gone stale."""
+HANDED_ON_RE = re.compile(r"\s*(IN PROGRESS|IN-PROGRESS)\b")
+
+
+def claim_verdict(comments: list[dict], claim: re.Pattern, stale_hours: float) -> str | None:
+    """What the newest claim or release line says: "claimed" (in force), "released" (RELEASED and the like),
+    "handed-on" (an IN PROGRESS note gone stale: the next tick carries on), "expired" (a silent CLAIMED / WIP gone
+    stale) or None (no such line). A local branch claims the ticket unless the verdict is released or handed-on."""
     said = [c for c in comments if not any(m in (c.get("body") or "") for m in IGNORE_MARKS)]
     said.sort(key=lambda c: c.get("createdAt") or "")          # stable: undated comments keep their order
     release = re.compile(RELEASE_RE, re.M)
@@ -191,15 +198,23 @@ def claimed_by_comment(comments: list[dict], claim: re.Pattern, stale_hours: flo
         if not claims and last_release < 0:
             continue
         if not claims or last_release > claims[-1].start():
-            return False
+            return "released"
         # Any later comment (blocked, done, merged) means the builder did report: only silence is a dead claim.
         silent = i == len(said) - 1 and STALE_RE.match(claims[-1].group(0)) is not None
-        return not (silent and stale_hours > 0 and age_hours(said[i].get("createdAt") or "") > stale_hours)
-    return False
+        if silent and stale_hours > 0 and age_hours(said[i].get("createdAt") or "") > stale_hours:
+            return "handed-on" if HANDED_ON_RE.match(claims[-1].group(0)) else "expired"
+        return "claimed"
+    return None
 
 
-def unclaimed(a, label: str, exclude: set[str]) -> list[int]:
-    """Open tickets with `label`, none of `exclude`, no assignee and no claim comment in force."""
+def claimed_by_comment(comments: list[dict], claim: re.Pattern, stale_hours: float) -> bool:
+    """Whether the newest claim or release line is a claim that has not gone stale."""
+    return claim_verdict(comments, claim, stale_hours) == "claimed"
+
+
+def unclaimed(a, label: str, exclude: set[str], handed_back: set[int] | None = None) -> list[int]:
+    """Open tickets with `label`, none of `exclude`, no assignee and no claim comment in force. Tickets whose
+    newest claim line handed them back (released / handed-on) are added to `handed_back`."""
     issues = gh_json(["issue", "list", "--repo", a.repo, "--state", "open", "--label", label, "--limit", "200",
                       "--json", "number,title,labels,assignees,comments"], "gh issue list")
     claim = re.compile(a.claim_re, re.M)
@@ -214,8 +229,11 @@ def unclaimed(a, label: str, exclude: set[str]) -> list[int]:
             continue
         if it.get("assignees"):
             continue
-        if claimed_by_comment(it.get("comments") or [], claim, a.stale_hours):
+        verdict = claim_verdict(it.get("comments") or [], claim, a.stale_hours)
+        if verdict == "claimed":
             continue
+        if handed_back is not None and verdict in ("released", "handed-on"):
+            handed_back.add(n)
         cand.append(n)
     return cand
 
@@ -223,8 +241,10 @@ def unclaimed(a, label: str, exclude: set[str]) -> list[int]:
 def ready_tickets(a) -> tuple[list[int], list[int]]:
     """(tickets to build, tickets to plan). The second list is empty without --plan-label."""
     excl = set(a.exclude_label)
-    build = [] if a.plan_only else unclaimed(a, a.label, excl | {PLAN_STAGE, FOCUS_STAGE, a.plan_label or PLAN_STAGE})
-    plan = unclaimed(a, a.plan_label, excl | {FOCUS_STAGE}) if a.plan_label else []
+    handed_back: set[int] = set()
+    build = [] if a.plan_only else unclaimed(a, a.label, excl | {PLAN_STAGE, FOCUS_STAGE, a.plan_label or PLAN_STAGE},
+                                             handed_back)
+    plan = unclaimed(a, a.plan_label, excl | {FOCUS_STAGE}, handed_back) if a.plan_label else []
     if not build and not plan:
         return [], []
     prs = gh_json(["pr", "list", "--repo", a.repo, "--state", "open", "--limit", "200",
@@ -235,7 +255,8 @@ def ready_tickets(a) -> tuple[list[int], list[int]]:
         if any(names_ticket(n, f"{p.get('title') or ''}\n{p.get('body') or ''}", True)
                or names_ticket(n, p.get("headRefName") or "", False) for p in prs):
             return False
-        return not any(names_ticket(n, br, False) for br in ahead)
+        # A branch left by a builder who handed the ticket back is the base for the next round, not a claim.
+        return n in handed_back or not any(names_ticket(n, br, False) for br in ahead)
 
     return sorted(n for n in build if free(n)), sorted(n for n in plan if free(n))
 
